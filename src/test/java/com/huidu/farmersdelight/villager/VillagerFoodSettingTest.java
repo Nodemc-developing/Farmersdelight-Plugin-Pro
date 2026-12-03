@@ -14,9 +14,18 @@ class VillagerFoodSettingTest {
         var instance = unsafeType.getDeclaredField("theUnsafe"); instance.setAccessible(true);
         ItemSettings settings = (ItemSettings) unsafeType.getMethod("allocateInstance", Class.class)
                 .invoke(instance.get(null), ItemSettings.class);
-        var customData = ItemSettings.class.getDeclaredField("customData");
-        customData.setAccessible(true); customData.set(settings, new java.util.IdentityHashMap<>());
+        // onLoad registers the nutrition type before CraftEngine creates storage for parsed items.
+        assertNull(VillagerFoodSetting.points(null));
         CustomItemSettingType<String> unrelated = CustomItemSettingType.simple();
+        var customData = ItemSettings.class.getDeclaredField("customData");
+        customData.setAccessible(true);
+        if (customData.getType() == Object[].class) {
+            // Give both registered types a slot without permanently freezing the test JVM's registry.
+            int lastId = (int) CustomItemSettingType.class.getMethod("id").invoke(unrelated);
+            customData.set(settings, new Object[lastId + 1]);
+        } else {
+            customData.set(settings, new java.util.IdentityHashMap<>());
+        }
         settings.addCustomData(unrelated, "preserved");
         assertNull(VillagerFoodSetting.points(settings));
         VillagerFoodSetting.modifier(ConfigValue.of("settings.villager_food_point", 2)).apply(settings);

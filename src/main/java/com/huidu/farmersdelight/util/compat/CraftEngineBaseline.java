@@ -7,9 +7,8 @@ import java.util.regex.Pattern;
 
 /** Checks the host's version and required loading APIs without reading its JAR. */
 public final class CraftEngineBaseline {
-    public static final String STABLE_VERSION = "26.9.2";
-    public static final String SNAPSHOT_VERSION = "26.10";
-    private static final Pattern SUPPORTED_VERSION = Pattern.compile("(26\\.9\\.2|26\\.10)(?:[-+][A-Za-z0-9][A-Za-z0-9._+-]*)?");
+    private static final Pattern SUPPORTED_VERSION = Pattern.compile(
+            "(26\\.(?:9|10|11)(?:\\.(?:0|[1-9][0-9]*))?)(?:[-+][A-Za-z0-9][A-Za-z0-9._+-]*)?");
     private static final String CORE = "net.momirealms.craftengine.core.";
 
     private CraftEngineBaseline() { }
@@ -28,7 +27,7 @@ public final class CraftEngineBaseline {
     static String versionFamily(String version) {
         var match = SUPPORTED_VERSION.matcher(version == null ? "" : version.trim());
         if (!match.matches()) throw new IllegalStateException("Unsupported CraftEngine version: " + version
-                + "; use 26.9.2 or 26.10 with the required APIs.");
+                + "; supported releases are 26.9 through 26.11.");
         return match.group(1);
     }
 

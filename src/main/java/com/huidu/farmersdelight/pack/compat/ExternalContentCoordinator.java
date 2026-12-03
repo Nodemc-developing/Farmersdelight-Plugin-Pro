@@ -130,8 +130,7 @@ public final class ExternalContentCoordinator implements AutoCloseable, Listener
             return coordinator;
         } catch (Exception failure) {
             if (coordinator != null) coordinator.close();
-            throw new IllegalStateException("External content priority requires the CraftEngine 26.9.2 or 26.10 loading API; "
-                    + "compatibility loading was refused: " + failure.getMessage(), failure);
+            throw new IllegalStateException("Could not bind the CraftEngine content loading API: " + failure.getMessage(), failure);
         }
     }
 

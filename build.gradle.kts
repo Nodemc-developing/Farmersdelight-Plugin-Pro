@@ -21,11 +21,9 @@ repositories {
     maven("https://repo.extendedclip.com/content/repositories/placeholderapi/")
 }
 
-// The latest published stable Maven API is the compilation baseline; use ceJar for 26.9.2.
-val ceVersion = providers.gradleProperty("ceVersion").getOrElse("26.9.1")
-require(ceVersion == "26.9.1" || ceVersion == "26.9.2" || ceVersion.startsWith("26.10")) {
-    "Compile with CraftEngine 26.9.1 Maven APIs, a local 26.9.2 JAR, or the verified 26.10 snapshot."
-}
+// Compile the distribution on the oldest supported API. CI varies only the host used by tests.
+val ceVersion = providers.gradleProperty("ceVersion").getOrElse("26.9")
+val ceTestVersion = providers.gradleProperty("ceTestVersion").getOrElse(ceVersion)
 val ceJar = providers.gradleProperty("ceJar").orElse(providers.environmentVariable("FARMERSDELIGHT_CE_JAR"))
 val fluidCoreJar = providers.gradleProperty("fluidCoreJar").orElse(
     layout.projectDirectory.file("libs/FluidCore-0.1.0-SNAPSHOT.jar").asFile.absolutePath)
@@ -99,7 +97,7 @@ dependencies {
     } else {
         compileOnly("net.momirealms:craft-engine-bukkit:$ceVersion")
         compileOnly("net.momirealms:craft-engine-core:$ceVersion")
-        // CE 26.9.1 keeps proxy classes in its jar-in-jar proxy artifact.
+        // CE ships the proxy classes in a separate artifact.
         compileOnly("net.momirealms:craft-engine-bukkit-proxy:$ceVersion")
     }
 
@@ -130,9 +128,9 @@ dependencies {
             testImplementation(ceSnapshotLibraryFiles)
         }
     } else {
-        testImplementation("net.momirealms:craft-engine-bukkit:$ceVersion")
-        testImplementation("net.momirealms:craft-engine-core:$ceVersion")
-        testImplementation("net.momirealms:craft-engine-bukkit-proxy:$ceVersion")
+        testImplementation("net.momirealms:craft-engine-bukkit:$ceTestVersion")
+        testImplementation("net.momirealms:craft-engine-core:$ceTestVersion")
+        testImplementation("net.momirealms:craft-engine-bukkit-proxy:$ceTestVersion")
     }
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
     testImplementation("io.netty:netty-transport:4.1.135.Final")

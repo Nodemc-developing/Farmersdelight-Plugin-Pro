@@ -6,8 +6,12 @@ on:
 
 jobs:
   test:
-    name: Build & test
+    name: Build & test (CraftEngine ${{ matrix.craftengine }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        craftengine: ['26.9', '26.9.1', '26.10', '26.11']
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -32,7 +36,7 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Run tests
-        run: ./gradlew test --no-daemon --stacktrace
+        run: ./gradlew test -PceTestVersion=${{ matrix.craftengine }} --no-daemon --stacktrace
 
       # The addon repos compile against this jar, so a failure here breaks all five of them.
       - name: Build the addon API and manual content pack
@@ -42,7 +46,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results
+          name: test-results-ce-${{ matrix.craftengine }}
           path: build/reports/tests/test/
           if-no-files-found: ignore
 

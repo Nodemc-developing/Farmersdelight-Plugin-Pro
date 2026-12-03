@@ -18,6 +18,23 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 /** Optional FluidCore service; the typed implementation is linked only when its plugin is available. */
 public final class FluidCoreBridge {
+    /**
+     * Older FluidCore builds register the container setting when their parser first runs.
+     * CraftEngine 26.11 freezes setting types before that point, so initialize it during onLoad.
+     */
+    public static void prepareCraftEngineSettings(JavaPlugin owner) {
+        Plugin fluidCore = owner.getServer().getPluginManager().getPlugin("FluidCore");
+        if (fluidCore == null) return;
+        try {
+            Class.forName("com.ydxc20091.fluidcore.ce.ContainerSettings", true, fluidCore.getClass().getClassLoader());
+        } catch (ClassNotFoundException otherBuild) {
+            // Builds without this class manage their own settings registration.
+        } catch (LinkageError failure) {
+            owner.getLogger().log(java.util.logging.Level.WARNING,
+                    "Could not initialize FluidCore container settings", failure);
+        }
+    }
+
     private static final org.bukkit.NamespacedKey PRESERVED_TANK_DATA = new org.bukkit.NamespacedKey("fluidcore", "tank_data");
     private static final org.bukkit.NamespacedKey CONTAINER_DATA = new org.bukkit.NamespacedKey("fluidcore", "container_data");
     private static final org.bukkit.NamespacedKey CONTAINER_INITIALIZED = new org.bukkit.NamespacedKey("fluidcore", "container_initialized");

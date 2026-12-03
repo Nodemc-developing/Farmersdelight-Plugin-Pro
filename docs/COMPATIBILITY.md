@@ -1,6 +1,6 @@
 # Minecraft compatibility
 
-This version targets **Minecraft 1.21 through 26.3 on Paper and Folia** with CraftEngine **26.9.2** or the **26.10 snapshot** with the required APIs. Install the compatible FluidCore build supplied in `libs/` for fluids and UltimateAdvancementAPI **2.8.1-pro.3** for advancements. Upgrading FD alone does not replace those plugins. UltimateAdvancementAPI is independent of CraftEngine.
+This version targets **Minecraft 1.21 through 26.3 on Paper and Folia**. The same FD JAR supports **CraftEngine 26.9.x, 26.10.x and 26.11.x** when the host provides the required APIs. Install the compatible FluidCore build supplied in `libs/` for fluids and UltimateAdvancementAPI **2.8.1-pro.3** for advancements. Upgrading FD alone does not replace those plugins. UltimateAdvancementAPI is independent of CraftEngine.
 
 | Server version | Java runtime | Gameplay and menus |
 | --- | --- | --- |
@@ -10,6 +10,14 @@ This version targets **Minecraft 1.21 through 26.3 on Paper and Folia** with Cra
 | 26.1 / 26.1.1 / 26.1.2 / 26.2 / 26.3 | 25 | Modern menus/models; version-specific native advancement adapters |
 
 Folia support applies to available official server builds. Folia 26.3 was not tested in this revision. Paper 1.21.2 and 26.1, and Folia 26.3, were unavailable from the official download service during the historical verification below; that records availability at the time, rather than their current download status. Those exact builds must not be described as tested.
+
+## CraftEngine 26.9–26.11 verification
+
+The same FD JAR passed on Paper 1.21.11 build 132 (`c5eb079`, Java 21) with CraftEngine 26.9, 26.9.1, and 26.11. All three runs used the standalone content pack and FluidCore from `libs/`. Startup and `ce reload config` each loaded 28 cooking pot, 112 cutting board, and 24 fluid recipes. The server checks built and identified five custom items, including the fluid jug and tank. They placed, identified, and removed a cooking pot and a fluid tank.
+
+`ce reload pack` generated a ZIP containing the verified tomato model and texture in all three runs. CraftEngine reported duplicate paths from the original pack directories and FD's managed resource layer during this operation.
+
+The Java suite passed against the CraftEngine 26.9, 26.9.1, 26.10, and 26.11 Maven APIs and the 26.9.2, 26.10-SNAPSHOT, and 26.11 server JARs. The built FD JAR also passed static linkage checks against all six API or server variants.
 
 ## English localization verification — 1.2.9, 2026-10-14
 
@@ -34,11 +42,11 @@ Recipes using newer vanilla materials require the material to exist and its feat
 
 ## Implementation boundaries
 
-FD gameplay compiles against **Paper 1.21** and emits Java 21 bytecode. FluidCore also compiles against the earliest API and emits Java 21 bytecode. Both supported CraftEngine versions run on Java 21 and supply the version-specific component codecs and block entities.
+FD gameplay compiles against **Paper 1.21** and **CraftEngine 26.9** and emits Java 21 bytecode. FluidCore also compiles against the earliest Paper API and emits Java 21 bytecode. CraftEngine supplies the version-specific component codecs and block entities.
 
-The CraftEngine 26.10 snapshot uses its native sleeping ticker list. CraftEngine 26.9.2 uses a compatible ticker that skips sleeping business work; it still receives the host's ticker callback. FluidCore substitutes indexed chunk-load notifications for the newer native subscription API. These differences are selected during initialization, without reflection in each gameplay tick.
+FD selects its ticker during initialization. Builds with CraftEngine's native sleeping ticker can suspend host callbacks for idle workstations. On older builds, the ticker receives the callback and skips work while asleep. FluidCore uses indexed chunk-load notifications when the host lacks native subscriptions.
 
-Startup accepts CE 26.9.2 and its build suffixes based on plugin version metadata and required APIs, and retains the 26.10 snapshot adapter. It does not read or hash the CE JAR, so Paper remapping or a same-version rebuild does not create a compatibility rejection. Missing loading APIs or incompatible parser/resource structures are reported directly. Artifact digests in historical verification records identify the tested files; they are not installation requirements.
+Startup checks the host's version metadata and required APIs, including for snapshots and rebuilds within the supported series. Content loading reports incompatible parser and resource structures. Artifact digests in the historical verification records identify the exact files used in those runs.
 
 Native villager food access links once against either package name. Item metadata and enchantment differences use cached method handles. Inventory packets select the version's real native format. No new per-tick reflection, inventory-wide refresh or benchmark instrumentation is included in the plugin.
 

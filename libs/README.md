@@ -39,7 +39,7 @@ The plugin bundles Sparrow YAML 1.0.22. Its actual corresponding source, full fi
 
 ## FluidCore dependency
 
-`FluidCore-0.1.0-SNAPSHOT.jar` is the compile-only dependency used by this version of Farmersdelight-Plugin-Pro. It is not shaded into either Farmersdelight JAR. Install it separately in the server's `plugins/` directory to enable fluid recipes and tanks. It targets Java 21 bytecode and supports CraftEngine 26.9.2 and the existing 26.10 API branch. The compatible build supplied here must replace older Java 25-only FluidCore builds when running Minecraft 1.21.x.
+`FluidCore-0.1.0-SNAPSHOT.jar` is the compile-only dependency used by this version of Farmersdelight-Plugin-Pro. Install it separately in the server's `plugins/` directory to enable fluid recipes and tanks. This build targets Java 21 bytecode. Farmersdelight-Plugin-Pro initializes the FluidCore container setting during `onLoad`, before CraftEngine 26.11 freezes setting types and parses the jug and tank definitions.
 
 FluidCore is maintained by **ydxc20091**. Its implementation modules are **GPL-3.0-only**, while its API module is **Apache-2.0**. The complete corresponding source, build scripts, Gradle wrapper, dependency source and original notices are included in `FluidCore-0.1.0-SNAPSHOT-sources.zip`. The two license texts are also provided as `FluidCore-GPL-3.0.txt` and `FluidCore-API-Apache-2.0.txt`.
 

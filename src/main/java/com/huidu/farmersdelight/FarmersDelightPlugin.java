@@ -410,6 +410,7 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         loadDebugFlags();
         getLogger().info("Content packs are installed manually in plugins/CraftEngine/resources/; startup and reload do not extract bundled content.");
         com.huidu.farmersdelight.villager.VillagerFoodSetting.register();
+        com.huidu.farmersdelight.fluid.FluidCoreBridge.prepareCraftEngineSettings(this);
         packSections = loadPhaseRegistrar.register();
         CommonTagResolver.prepareHostReloadAsync(this).join();
         externalContentCoordinator = com.huidu.farmersdelight.pack.compat.ExternalContentCoordinator.install(this);
