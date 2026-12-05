@@ -10,7 +10,7 @@ Farmersdelight-Plugin-Pro 1.2.2 使用独立的配方格式。配置与配方由
 - 输入、输出和加工参数分别放在 `input`、`output`、`process`；厨锅模糊设置放在 `matching`。
 - 流体罐使用 `operation: fill|drain|soak`，流体条件、数量和消耗放在 `fluid` 中。
 
-完整实例和字段说明见[配置与配方指南](CONFIGURATION-RECIPES.zh-CN.md)。本版本不提供其他配方格式的解析或转换。
+完整实例和字段说明见[配置与配方指南](../../docs/guides/CONFIGURATION-RECIPES.zh-CN.md)。本版本不提供其他配方格式的解析或转换。
 
 ## 加载与保存
 

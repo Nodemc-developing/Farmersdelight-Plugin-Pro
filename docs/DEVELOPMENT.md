@@ -49,7 +49,7 @@ Build the standalone pack with `contentPackZip` and extract it manually into `pl
 
 Standard browsing categories use one root with nine groups: tools, ingredients, crops, processed food, food, feasts, decorations, wild plants and pet food. Loaded items are combined without duplicates; normal and glass tanks have separate entries. Set `craftengine-resources.unified-categories: false` to retain the original category trees. This changes the loading copy rather than source-pack files.
 
-Old fluid-library world/item data is not migrated. Recognized legacy payloads are protected rather than overwritten as empty tanks. See [configuration and recipes](../CONFIGURATION-RECIPES.zh-CN.md) and [fluid tanks](../FLUID-TANK.zh-CN.md).
+Old fluid-library world/item data is not migrated. Recognized legacy payloads are protected rather than overwritten as empty tanks. See [configuration and recipes](guides/CONFIGURATION-RECIPES.zh-CN.md) and [fluid tanks](guides/FLUID-TANK.zh-CN.md).
 
 ## Scheduling & updates
 
@@ -57,7 +57,7 @@ World, player and inventory access stays on the owning server thread. File parsi
 
 Ordinary advancement updates synchronize changed nodes. Resource-pack reloads resend definitions. Details and adapter limits are in [the dependency guide](../libs/README.md).
 
-Performance reports identify measured environments and comparable scenarios. Untested cases are not advertised as performance improvements. The current correctness and client-verification scope is recorded in [the release notes](../RELEASE-NOTES-1.2.2.zh-CN.md).
+The runtime resolves villager food access and item metadata differences once. Inventory packets use the host version’s native format. On early Paper builds, FD initializes Bukkit sound and potion types before CraftEngine parses configuration in parallel. See the [historical test results](../verification/README.md) for the exact builds.
 
 ## Metrics
 

@@ -1,7 +1,7 @@
 # 内置村民功能
 
 1.2.3 将村民功能统一到 Farmersdelight-Plugin-Pro 内部，不需要另装 VillagersDelight。
-原项目作者与授权说明见 [NOTICE](NOTICE.md)。自定义食物只补充食物点数，繁殖仍服从原版条件。
+原项目作者与授权说明见 [NOTICE](../../NOTICE.md)。自定义食物只补充食物点数，繁殖仍服从原版条件。
 
 | 配置 | 功能 |
 | --- | --- |

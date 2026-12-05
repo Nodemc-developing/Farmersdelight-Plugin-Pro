@@ -49,7 +49,7 @@ git clone https://github.com/IOVEYOUMC0/FarmersdelightPluginWiKi.git wiki
 
 标准浏览分类合并为一个入口，包含工具、食材、农作物、加工食品、食物、盛宴、装饰、野生植物和宠物食物九类。已加载物品去重并集，普通罐与玻璃罐分别提供入口。设置 `craftengine-resources.unified-categories: false` 可保留原分类树；该处理仅修改加载副本，不改写原内容包。
 
-不转换旧流体库的世界或物品数据。已识别的旧载荷受到保护，不会被当作空罐覆盖。详见[配置与配方](../CONFIGURATION-RECIPES.zh-CN.md)及[流体罐说明](../FLUID-TANK.zh-CN.md)。
+不转换旧流体库的世界或物品数据。已识别的旧载荷受到保护，不会被当作空罐覆盖。详见[配置与配方](guides/CONFIGURATION-RECIPES.zh-CN.md)及[流体罐说明](guides/FLUID-TANK.zh-CN.md)。
 
 ## 调度与更新
 
@@ -57,7 +57,7 @@ git clone https://github.com/IOVEYOUMC0/FarmersdelightPluginWiKi.git wiki
 
 成就平时只同步变化的节点，资源包重载后重发定义。适配器限制与实现说明见[依赖文档](../libs/README.md)。
 
-性能报告记录实际测量环境和可比较范围，不将未测试场景描述为性能优势。正确性验收与真实客户端检查范围见[发布说明](../RELEASE-NOTES-1.2.2.zh-CN.md)。
+村民食物和物品数据的版本差异在初始化时绑定，背包数据包使用服务端对应版本的格式。较早的 Paper 构建会在 CraftEngine 并行解析前初始化 Bukkit 的声音和药水类型。精确构建见[历史验证](../verification/README.md)。
 
 ## 使用统计
 

@@ -1,4 +1,6 @@
-# UltimateAdvancementAPI dependency
+# Dependencies and corresponding sources
+
+## UltimateAdvancementAPI
 
 `UltimateAdvancementAPI-Plugin-2.8.1-pro.3.jar` is used only for compilation. Farmersdelight-Plugin-Pro does not shade it into its plugin or API JAR. To enable advancements, install this JAR separately in the server's `plugins/` directory, replacing any previous UltimateAdvancementAPI JAR.
 
