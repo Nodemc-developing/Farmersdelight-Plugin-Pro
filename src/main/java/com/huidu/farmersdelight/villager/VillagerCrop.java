@@ -460,9 +460,8 @@ public final class VillagerCrop {
                 Block above = block.getRelative(BlockFace.UP);
                 if (!access.resident(above)) return;
                 ImmutableBlockState rope = access.state(above);
-                int height = columnHeight(block, state.owner().value().id().toString(), vine.villagerMaximumHeight());
-                if (height < 0) return;
-                if (height < vine.villagerMaximumHeight() && CustomBlockUtils.hasBehavior(rope, RopeBlockBehavior.class)) {
+                if (CustomBlockUtils.hasBehavior(rope, RopeBlockBehavior.class)
+                        && vine.canExtendColumn(block, state, below -> access.resident(below) ? access.state(below) : null)) {
                     BlockDefinition hanging = CraftEngineBlocks.byId(cfg.cropOnRopeBlockId());
                     if (hanging != null) addGrowth(changes, above, hanging.defaultState().with(ageProperty(hanging), 0));
                 }

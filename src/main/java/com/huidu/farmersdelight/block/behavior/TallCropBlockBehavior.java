@@ -21,6 +21,7 @@ import net.momirealms.craftengine.core.block.BlockDefinition;
 import net.momirealms.craftengine.core.block.ImmutableBlockState;
 import net.momirealms.craftengine.core.block.behavior.BlockBehaviorFactory;
 import net.momirealms.craftengine.core.block.behavior.BonemealableBlock;
+import net.momirealms.craftengine.core.block.behavior.RandomTickBlock;
 import net.momirealms.craftengine.core.block.property.Property;
 import net.momirealms.craftengine.core.block.property.type.DoubleBlockHalf;
 import net.momirealms.craftengine.core.entity.player.InteractionResult;
@@ -61,7 +62,7 @@ import com.huidu.farmersdelight.listener.RicePlantListener;
 import net.momirealms.craftengine.proxy.minecraft.world.level.ScheduledTickAccessProxy;
 import net.momirealms.craftengine.proxy.minecraft.world.level.material.FluidsProxy;
 
-public class TallCropBlockBehavior extends FarmersDelightBlockBehavior implements BonemealableBlock {
+public class TallCropBlockBehavior extends FarmersDelightBlockBehavior implements BonemealableBlock, RandomTickBlock {
     // Vanilla's water tick delay; Fluids.WATER.getTickDelay returns this in every dimension.
     private static final int WATER_TICK_DELAY = 5;
 
@@ -495,42 +496,27 @@ public class TallCropBlockBehavior extends FarmersDelightBlockBehavior implement
         }
     }
 
+    @Override
     public void affectNeighborsAfterRemoval(Object thisBlock, Object[] args) {
-        if (args.length >= 3) {
-            ImmutableBlockState state = BlockStateUtils.getOptionalCustomBlockState(args[0]).orElse(null);
-            World world = CraftEngineAdapter.toWorld(args[1]);
-            BlockPos pos = CraftEngineAdapter.toBlockPos(args[2]);
+        if (args.length < 3) return;
+        ImmutableBlockState previous = BlockStateUtils.getOptionalCustomBlockState(args[0]).orElse(null);
+        World world = CraftEngineAdapter.toWorld(args[1]);
+        BlockPos pos = CraftEngineAdapter.toBlockPos(args[2]);
+        if (previous == null || previous.isEmpty() || world == null || pos == null) return;
+        Block block = world.getBlockAt(pos.x(), pos.y(), pos.z());
+        if (!isResident(block) || com.huidu.farmersdelight.villager.VillagerCrop.controlsRemoval(block, previous)) return;
+        // A crop's ages can use different native blocks in CraftEngine.
+        ImmutableBlockState current = CraftEngineBlocks.getCustomBlockState(block);
+        if (isSameCropState(current) && matchesHalfValue(getHalf(current), getHalf(previous))) return;
 
-            if (state != null && !state.isEmpty() && world != null && pos != null) {
-                if (com.huidu.farmersdelight.villager.VillagerCrop.controlsRemoval(
-                        world.getBlockAt(pos.x(), pos.y(), pos.z()), state)) return;
-                Object half = getHalf(state);
-
-                if (matchesHalfValue(half, config.halfLowerValue())) {
-                    BlockPos upperPos = new BlockPos(pos.x(), pos.y() + 1, pos.z());
-                    Block upperBlock = world.getBlockAt(upperPos.x(), upperPos.y(), upperPos.z());
-                    if (!isResident(upperBlock)) return;
-                    ImmutableBlockState upperState = CraftEngineBlocks.getCustomBlockState(upperBlock);
-
-                    if (upperState != null && !upperState.isEmpty() && isUpperHalf(upperState)) {
-                        CraftEngineBlocks.remove(upperBlock);
-                    }
-                }
-
-                if (matchesHalfValue(half, config.halfUpperValue()) && config.resetOnHarvest()) {
-                    BlockPos lowerPos = new BlockPos(pos.x(), pos.y() - 1, pos.z());
-                    Block lowerBlock = world.getBlockAt(lowerPos.x(), lowerPos.y(), lowerPos.z());
-                    if (!isResident(lowerBlock)) return;
-
-                    ImmutableBlockState lowerState = CraftEngineBlocks.getCustomBlockState(lowerBlock);
-                    if (isSameCropState(lowerState)) {
-                        CraftEngineBlocks.place(lowerBlock.getLocation(), buildLowerResetState(lowerState), false);
-                    }
-                }
-            }
+        if (isLowerHalf(previous)) {
+            Block upper = block.getRelative(org.bukkit.block.BlockFace.UP);
+            if (!isResident(upper)) return;
+            ImmutableBlockState upperState = CraftEngineBlocks.getCustomBlockState(upper);
+            if (isSameCropState(upperState) && isUpperHalf(upperState)) CraftEngineBlocks.remove(upper);
+        } else if (isUpperHalf(previous) && config.resetOnHarvest()) {
+            resetLowerAfterUpperHarvest(pos, world);
         }
-
-        
     }
 
     private boolean applyBoneMeal(BlockPos pos, World world, ImmutableBlockState state) {
@@ -586,36 +572,34 @@ public class TallCropBlockBehavior extends FarmersDelightBlockBehavior implement
     }
 
     @Override
+    public boolean canRandomlyTick(ImmutableBlockState state) {
+        return isLowerHalf(state) || isUpperHalf(state) && getAge(state) < config.maxAgeUpper();
+    }
+
+    @Override
     public void randomTick(Object thisBlock, Object[] args) {
         if (args.length < 3) return;
-
         ImmutableBlockState state = BlockStateUtils.getOptionalCustomBlockState(args[0]).orElse(null);
-        if (state == null || state.isEmpty()) return;
-
-        int currentAge = getAge(state);
-        Object half = getHalf(state);
-        boolean isUpper = matchesHalfValue(half, config.halfUpperValue());
-
-        if (isUpper && currentAge >= config.maxAgeUpper()) return;
-        if (!isUpper && currentAge >= config.maxAgeLower() && config.upperMinAge() >= config.maxAgeLower()) return;
+        if (state == null || state.isEmpty() || !canRandomlyTick(state)) return;
 
         World world = CraftEngineAdapter.toWorld(args[1]);
         BlockPos pos = CraftEngineAdapter.toBlockPos(args[2]);
         if (world == null || pos == null) return;
-
         Block bukkitBlock = world.getBlockAt(pos.x(), pos.y(), pos.z());
+        if (!isResident(bukkitBlock) || CraftEngineBlocks.getCustomBlockState(bukkitBlock) != state) return;
 
-        if (!isResident(bukkitBlock)) return;
-        if (isUpper) {
-            tickUpperHalfGrowth(bukkitBlock, state, currentAge);
-            return;
+        int age = getAge(state);
+        if (isUpperHalf(state)) {
+            tickUpperHalfGrowth(bukkitBlock, state, age);
+        } else {
+            tickLowerHalfGrowth(bukkitBlock, state, age);
         }
-        tickLowerHalfGrowth(pos, world, bukkitBlock, state, currentAge);
     }
 
     private void resetLowerAfterUpperHarvest(BlockPos upperPos, World world) {
         BlockPos lowerPos = new BlockPos(upperPos.x(), upperPos.y() - 1, upperPos.z());
         Block lowerBlock = world.getBlockAt(lowerPos.x(), lowerPos.y(), lowerPos.z());
+        if (!isResident(lowerBlock)) return;
         ImmutableBlockState lowerState = CraftEngineBlocks.getCustomBlockState(lowerBlock);
         if (!isSameCropState(lowerState) || isUpperHalf(lowerState)) return;
 
@@ -643,13 +627,19 @@ public class TallCropBlockBehavior extends FarmersDelightBlockBehavior implement
     private void tickUpperHalfGrowth(Block bukkitBlock, ImmutableBlockState state, int currentAge) {
         if (currentAge >= config.maxAgeUpper() || !isResident(bukkitBlock) || !passesGrowthLight(bukkitBlock)) return;
         Block lower = bukkitBlock.getRelative(org.bukkit.block.BlockFace.DOWN);
-        if (!isResident(lower) || !isSameCropState(CraftEngineBlocks.getCustomBlockState(lower))) return;
+        if (!isResident(lower)) return;
+        ImmutableBlockState lowerState = CraftEngineBlocks.getCustomBlockState(lower);
+        if (!isSameCropState(lowerState) || !isLowerHalf(lowerState)) return;
         if (!rollGrowth(growthSpeedOf(bukkitBlock))) return;
         CropGrowthCommit.apply(plugin, bukkitBlock, state.with(config.ageProperty(), currentAge + 1));
     }
 
-    private void tickLowerHalfGrowth(BlockPos pos, World world, Block bukkitBlock, ImmutableBlockState state, int currentAge) {
-        if (!isResident(bukkitBlock) || !passesGrowthLight(bukkitBlock)
+    private void tickLowerHalfGrowth(Block bukkitBlock, ImmutableBlockState state, int currentAge) {
+        Block top = bukkitBlock.getRelative(org.bukkit.block.BlockFace.UP);
+        if (!isResident(top)) return;
+        boolean roomForTop = top.getType().isAir();
+        if (currentAge >= config.maxAgeLower() && !roomForTop) return;
+        if (!passesGrowthLight(bukkitBlock)
                 || !RiceCropRules.isValidSoil(bukkitBlock.getRelative(org.bukkit.block.BlockFace.DOWN), block().id())) return;
         float growthSpeed = growthSpeedOf(bukkitBlock);
         boolean singleSpawnCycle = config.upperMinAge() >= config.maxAgeLower();
@@ -661,15 +651,12 @@ public class TallCropBlockBehavior extends FarmersDelightBlockBehavior implement
             if (newAge >= config.maxAgeLower() && config.supportingProperty() != null) next = next.with(config.supportingProperty(), true);
             changes.put(bukkitBlock, next);
         }
-        boolean spawn = singleSpawnCycle ? aged && newAge >= config.maxAgeLower()
-                : currentAge >= config.upperMinAge() && rollGrowth(growthSpeed);
-        if (spawn) {
-            Block top = bukkitBlock.getRelative(org.bukkit.block.BlockFace.UP);
-            if (!isResident(top)) return;
-            if (top.getType().isAir()) {
-                ImmutableBlockState fresh = upperState(0);
-                if (fresh != null) changes.put(top, fresh);
-            }
+        // A mature stem can grow another panicle after an obstruction or removal.
+        if (roomForTop && (singleSpawnCycle
+                ? newAge >= config.maxAgeLower() && (aged || rollGrowth(growthSpeed))
+                : currentAge >= config.upperMinAge() && rollGrowth(growthSpeed))) {
+            ImmutableBlockState fresh = upperState(0);
+            if (fresh != null) changes.put(top, fresh);
         }
         CropGrowthCommit.apply(plugin, changes, null, null);
     }

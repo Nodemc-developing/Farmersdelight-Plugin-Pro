@@ -7,6 +7,7 @@ import com.huidu.farmersdelight.block.behavior.RopeFenceGateBlockBehavior;
 import com.huidu.farmersdelight.block.behavior.RopeOperation;
 import com.huidu.farmersdelight.block.behavior.RopeInventoryCommit;
 import com.huidu.farmersdelight.block.behavior.RopeWorldAccess;
+import com.huidu.farmersdelight.block.behavior.TomatoVineBlockBehavior;
 import com.huidu.farmersdelight.i18n.I18n;
 import com.huidu.farmersdelight.util.CustomBlockUtils;
 import com.huidu.farmersdelight.util.compat.ProtectionCompat;
@@ -322,6 +323,8 @@ public class RopeBlockListener implements Listener {
         ImmutableBlockState state = event.blockState();
         if (state == null || state.isEmpty()) return;
         Block b = event.bukkitBlock();
+        TomatoVineBlockBehavior vine = TomatoVineBlockBehavior.getBehavior(state.owner().value().id());
+        if (vine != null) vine.restoreRopeAfterRemoval(b, state);
         if (trackedState(state)) {
             removeRope(new Cell(b.getWorld().getUID(), b.getX(), b.getY(), b.getZ()));
             queueRefresh(b.getWorld(), new BlockPos(b.getX(), b.getY(), b.getZ()));

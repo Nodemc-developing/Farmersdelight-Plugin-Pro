@@ -28,6 +28,7 @@ import org.bukkit.block.Block;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Function;
 
 public class TomatoVineBlockBehavior extends FarmersDelightBlockBehavior implements RandomTickBlock, BonemealableBlock {
 
@@ -150,7 +151,7 @@ public class TomatoVineBlockBehavior extends FarmersDelightBlockBehavior impleme
         if (!resident(target) || CropGrowthCommit.brightness(target) < config.minLight()) return;
         Property<Integer> age = BlockBehaviorFactory.getOptionalProperty(state.owner().value(), AGE_PROPERTY, Integer.class);
         if (age == null || state.get(age) < config.matureAge()) return;
-        if (countSameIdHeightBelow(target.getWorld(), new BlockPos(target.getX(), target.getY(), target.getZ()), state.owner().value().id()) >= effectiveMaxStackHeight()) return;
+        if (!canExtendColumn(target, state)) return;
         Block above = target.getRelative(org.bukkit.block.BlockFace.UP);
         if (!resident(above) || !CustomBlockUtils.hasBehavior(above, RopeBlockBehavior.class)) return;
         BlockDefinition hanging = CraftEngineBlocks.byId(config.cropOnRopeBlockId());
@@ -181,10 +182,7 @@ public class TomatoVineBlockBehavior extends FarmersDelightBlockBehavior impleme
 
     private final FarmersDelightPlugin plugin;
     private final Config config;
-    // Lazily resolved from the hanging block's sibling bush_block.max-height so the climb cap and the
-    // survival cap share ONE authority (the CE bush_block config). -1 = not yet resolved. Recomputed
-    // per behavior instance, and instances are rebuilt on /ce reload, so config edits take effect
-    // without a stale cache. A benign race just recomputes the same value; volatile guards visibility.
+    // Resolve the total column height from the hanging block's bush_block on each config load.
     private volatile int resolvedMaxStackHeight = -1;
 
     private TomatoVineBlockBehavior(FarmersDelightPlugin plugin, BlockDefinition block, Config config) {
@@ -232,7 +230,6 @@ public class TomatoVineBlockBehavior extends FarmersDelightBlockBehavior impleme
 
     /** Immutable settings used to prepare villager growth without invoking native handles. */
     public Config villagerSettings() { return config; }
-    public int villagerMaximumHeight() { return effectiveMaxStackHeight(); }
 
     public static void warmAll() {
         for (TomatoVineBlockBehavior behavior : BEHAVIORS.values()) {
@@ -268,15 +265,14 @@ public class TomatoVineBlockBehavior extends FarmersDelightBlockBehavior impleme
         if (!resident(atPos)) return;
         ImmutableBlockState atState = CraftEngineBlocks.getCustomBlockState(atPos);
         if (atState == null || atState.isEmpty()) return;
-        Key currentBlockId = atState.owner().value().id();
-        if (currentBlockId.equals(config.buddingBlockId())) {
-            tryGrowPastMaxAge(world, pos, atState, atPos);
+        if (atState.owner().value().id().equals(config.buddingBlockId())) {
+            tryGrowPastMaxAge(atState, atPos);
         } else {
             tryClimb(world, pos);
         }
     }
 
-    private void tryGrowPastMaxAge(World world, BlockPos pos, ImmutableBlockState state, Block atPos) {
+    private void tryGrowPastMaxAge(ImmutableBlockState state, Block atPos) {
         if (CropGrowthCommit.brightness(atPos) < config.minLight()) return;
         Property<Integer> ageProp = BlockBehaviorFactory.getOptionalProperty(
                 state.owner().value(), AGE_PROPERTY, Integer.class);
@@ -291,8 +287,7 @@ public class TomatoVineBlockBehavior extends FarmersDelightBlockBehavior impleme
         if (tomatoesAge != null) {
             newState = newState.with(tomatoesAge, 0);
         }
-        Location loc = new Location(world, pos.x() + 0.5, pos.y(), pos.z() + 0.5);
-        CropGrowthCommit.apply(plugin, world.getBlockAt(pos.x(), pos.y(), pos.z()), newState);
+        CropGrowthCommit.apply(plugin, atPos, newState);
     }
 
     public void tryClimb(World world, BlockPos pos) {
@@ -301,7 +296,6 @@ public class TomatoVineBlockBehavior extends FarmersDelightBlockBehavior impleme
         if (!resident(atPos)) return;
         ImmutableBlockState atState = CraftEngineBlocks.getCustomBlockState(atPos);
         if (atState == null || atState.isEmpty()) return;
-        Key currentBlockId = atState.owner().value().id();
         if (config.matureAge() > 0) {
             Property<Integer> ageProperty = BlockBehaviorFactory.getOptionalProperty(
                     atState.owner().value(), AGE_PROPERTY, Integer.class);
@@ -312,8 +306,7 @@ public class TomatoVineBlockBehavior extends FarmersDelightBlockBehavior impleme
         }
         if (CropGrowthCommit.brightness(atPos) < config.minLight()) return;
 
-        int height = countSameIdHeightBelow(world, pos, currentBlockId);
-        if (height >= effectiveMaxStackHeight()) return;
+        if (!canExtendColumn(atPos, atState)) return;
 
         Block aboveTop = world.getBlockAt(pos.x(), pos.y() + 1, pos.z());
         if (!resident(aboveTop)) return;
@@ -328,8 +321,6 @@ public class TomatoVineBlockBehavior extends FarmersDelightBlockBehavior impleme
             newState = newState.with(targetAge, 0);
         }
 
-        Location placeLoc = new Location(world,
-                aboveTop.getX() + 0.5, aboveTop.getY(), aboveTop.getZ() + 0.5);
         boolean placed = CropGrowthCommit.apply(plugin, aboveTop, newState);
         if (placed) {
             RopeBlockBehavior.refreshAdjacentRopes(world,
@@ -339,43 +330,35 @@ public class TomatoVineBlockBehavior extends FarmersDelightBlockBehavior impleme
 
     @Override
     public void affectNeighborsAfterRemoval(Object thisBlock, Object[] args) {
-        if (args.length < 3) return;
-        ImmutableBlockState state = BlockStateUtils.getOptionalCustomBlockState(args[0]).orElse(null);
-        if (state == null || state.isEmpty()) return;
-        Key removedId = state.owner().value().id();
-        if (!removedId.equals(config.cropOnRopeBlockId())) return;
-
+        if (args.length < 3 || Boolean.TRUE.equals(args[args.length - 1])) return;
+        ImmutableBlockState previous = BlockStateUtils.getOptionalCustomBlockState(args[0]).orElse(null);
         World world = CraftEngineAdapter.toWorld(args[1]);
         BlockPos pos = CraftEngineAdapter.toBlockPos(args[2]);
         if (world == null || pos == null) return;
+        restoreRopeAfterRemoval(world.getBlockAt(pos.x(), pos.y(), pos.z()), previous);
+    }
 
+    public void restoreRopeAfterRemoval(Block removed, ImmutableBlockState previous) {
+        if (previous == null || previous.isEmpty() || !previous.owner().value().id().equals(config.cropOnRopeBlockId())) return;
         BlockDefinition ropeBlock = CraftEngineBlocks.byId(config.ropeBlockId());
         if (ropeBlock == null) return;
-
-        Location placeLoc = new Location(world, pos.x() + 0.5, pos.y(), pos.z() + 0.5);
-        Runnable placeRope = () -> {
-            if (!resident(world.getBlockAt(pos.x(), pos.y(), pos.z()))) return;
-            ImmutableBlockState connected = RopeBlockBehavior.computeConnectionState(
-                    ropeBlock.defaultState(), world, pos);
-            CraftEngineBlocks.place(placeLoc, connected, true);
-            RopeBlockBehavior.refreshAdjacentRopes(world, pos);
+        World world = removed.getWorld();
+        BlockPos pos = new BlockPos(removed.getX(), removed.getY(), removed.getZ());
+        Location location = new Location(world, pos.x() + 0.5, pos.y(), pos.z() + 0.5);
+        Runnable restore = () -> {
+            Block cell = world.getBlockAt(pos.x(), pos.y(), pos.z());
+            if (!resident(cell) || !cell.isEmpty() || CraftEngineBlocks.isCustomBlock(cell)) return;
+            ImmutableBlockState connected = RopeBlockBehavior.computeConnectionState(ropeBlock.defaultState(), world, pos);
+            if (CraftEngineBlocks.place(location, connected, true)) RopeBlockBehavior.refreshAdjacentRopes(world, pos);
         };
         if (plugin != null) {
-            plugin.scheduler().runAt(placeLoc, placeRope);
+            // Let the break and its neighbor updates finish before restoring the support.
+            plugin.scheduler().runLaterAt(location, restore, 1L);
         } else {
-            placeRope.run();
+            restore.run();
         }
     }
 
-    /*
-     * Effective climb cap = the hanging block's own bush_block max-height. Reading it from the
-     * sibling CE behavior means the range is configured in ONE place (the bush_block YAML) and the
-     * climb pre-check can never drift from the survival check — no more "grow a doomed block, then
-     * bush_block removes it next tick" flicker. Falls back to the max-stack-height behavior arg if
-     * the hanging block has no bush_block (e.g. someone stripped it from the config).
-     * The counting in countSameIdHeightBelow is provably equivalent to CE BushBlockBehavior.mayStackOn
-     * at the same cap value (for cap >= 2): both allow at most `cap` hanging cells on the column.
-     */
     private int effectiveMaxStackHeight() {
         int cached = resolvedMaxStackHeight;
         if (cached > 0) return cached;
@@ -391,19 +374,21 @@ public class TomatoVineBlockBehavior extends FarmersDelightBlockBehavior impleme
         return resolved;
     }
 
-    private int countSameIdHeightBelow(World world, BlockPos pos, Key currentBlockId) {
-        int count = 1;
-        int y = pos.y() - 1;
-        while (y >= world.getMinHeight()) {
-            Block lower = world.getBlockAt(pos.x(), y, pos.z());
-            if (!resident(lower)) break;
-            ImmutableBlockState bs = CraftEngineBlocks.getCustomBlockState(lower);
-            if (bs == null || bs.isEmpty()) break;
-            if (!bs.owner().value().id().equals(currentBlockId)) break;
-            count++;
-            y--;
+    private boolean canExtendColumn(Block target, ImmutableBlockState state) {
+        return canExtendColumn(target, state, below -> resident(below) ? CraftEngineBlocks.getCustomBlockState(below) : null);
+    }
+
+    public boolean canExtendColumn(Block target, ImmutableBlockState state, Function<Block, ImmutableBlockState> readBelow) {
+        int maxHeight = effectiveMaxStackHeight();
+        for (int height = 1; height < maxHeight; height++) {
+            Key id = state.owner().value().id();
+            if (id.equals(config.tomatoesBlockId())) return true;
+            if (!id.equals(config.cropOnRopeBlockId())) return false;
+            target = target.getRelative(org.bukkit.block.BlockFace.DOWN);
+            state = readBelow.apply(target);
+            if (state == null || state.isEmpty()) return false;
         }
-        return count;
+        return false;
     }
 
     private boolean resident(Block block) { return CropGrowthCommit.resident(plugin, block); }
