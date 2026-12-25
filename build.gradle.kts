@@ -4,7 +4,7 @@ import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 plugins {
     id("java")
     // Use the Shadow release that supports Gradle 9 and relocates the generated Java classes.
-    id("com.gradleup.shadow") version "9.0.0"
+    id("com.gradleup.shadow") version "9.4.3"
 }
 
 group = "com.huidu.farmersdelight"
@@ -58,12 +58,15 @@ val ceSnapshotPluginFiles = files(ceSnapshotPlugin).builtBy(extractCraftEnginePr
 val ceSnapshotLibraryFiles = files(fileTree(ceSnapshotLibraryDirectory) { include("**/*.jar") }).builtBy(extractCraftEngineProxy)
 // CraftEngine remaps these public libraries at startup. Build the same API namespace for
 // compilation and tests when a local remapped-library directory is not supplied.
-val ceCompileApiLibraries by configurations.creating { isTransitive = false }
-val prepareCeCompileApi by tasks.registering(ShadowJar::class) {
+val ceCompileApiLibraries = configurations.create("ceCompileApiLibraries") { isTransitive = false }
+val prepareCeCompileApi = tasks.register<ShadowJar>("prepareCeCompileApi") {
     archiveFileName.set("ce-compile-api.jar")
     destinationDirectory.set(layout.buildDirectory.dir("ceSnapshot/compile-api"))
     configurations = listOf(ceCompileApiLibraries)
     relocate("org.snakeyaml.engine", "net.momirealms.craftengine.libraries.snakeyaml.engine")
+    // Only the CE type signatures are needed. Do not install Jimfs as a JVM-wide provider.
+    exclude("META-INF/services/java.nio.file.spi.FileSystemProvider")
+    relocate("com.google.common.jimfs", "net.momirealms.craftengine.libraries.jimfs")
     relocate("net.momirealms.sparrow.nbt", "net.momirealms.craftengine.libraries.nbt")
     relocate("com.github.benmanes.caffeine", "net.momirealms.craftengine.libraries.caffeine")
     relocate("net.kyori.adventure", "net.momirealms.craftengine.libraries.adventure")
@@ -72,7 +75,9 @@ val ceCompileApiFiles = files(prepareCeCompileApi.flatMap { it.archiveFile }).bu
 
 dependencies {
     add(ceCompileApiLibraries.name, "org.snakeyaml:snakeyaml-engine:3.1.1")
-    add(ceCompileApiLibraries.name, "net.momirealms:sparrow-util:0.124")
+    add(ceCompileApiLibraries.name, "com.google.jimfs:jimfs:1.3.2")
+    add(ceCompileApiLibraries.name, "net.momirealms:sparrow-util:0.137")
+    add(ceCompileApiLibraries.name, "net.momirealms:sparrow-nbt:0.25")
     add(ceCompileApiLibraries.name, "com.github.ben-manes.caffeine:caffeine:3.3.0")
     add(ceCompileApiLibraries.name, "net.kyori:adventure-api:5.2.0")
     add(ceCompileApiLibraries.name, "net.kyori:adventure-key:5.2.0")
@@ -163,11 +168,20 @@ tasks.withType<JavaCompile>().configureEach {
     options.compilerArgs.add("-Xlint:deprecation")
 }
 
+// Older CE releases reject Minecraft 26.4.1 during VersionHelper initialization.
+val testMinecraft = if (ceTestVersion.matches(Regex("""26\.12(?:[.+-].*)?"""))) "26.4.1" else "26.3"
+sourceSets.test { resources.srcDir("src/test/hosts/$testMinecraft") }
+
 tasks.test {
+    systemProperty("fd.testMinecraft", testMinecraft)
     useJUnitPlatform()
-    dependsOn("shadowJar", "apiJar")
+    defaultCharacterEncoding = "UTF-8"
+    dependsOn("shadowJar", "apiJar", "contentPackZip")
+    inputs.file(tasks.named<Zip>("contentPackZip").flatMap { it.archiveFile }).withPropertyName("contentPack")
     inputs.file(tasks.shadowJar.flatMap { it.archiveFile }).withPropertyName("pluginJar")
     doFirst {
+        systemProperty("java.io.tmpdir", temporaryDir.absolutePath)
+        systemProperty("fd.contentPack", tasks.named<Zip>("contentPackZip").get().archiveFile.get().asFile.absolutePath)
         systemProperty("fd.pluginJar", tasks.shadowJar.get().archiveFile.get().asFile.absolutePath)
         systemProperty("fd.apiJar", tasks.named<Jar>("apiJar").get().archiveFile.get().asFile.absolutePath)
     }
@@ -196,9 +210,10 @@ tasks.test {
 
 tasks.processResources {
     filteringCharset = "UTF-8"
-    inputs.property("pluginVersion", project.version.toString())
+    val pluginVersion = project.version.toString()
+    inputs.property("pluginVersion", pluginVersion)
     filesMatching("paper-plugin.yml") {
-        expand("version" to project.version.toString())
+        expand("version" to pluginVersion)
     }
 }
 

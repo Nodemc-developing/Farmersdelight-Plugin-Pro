@@ -8,8 +8,8 @@ Farmer's Delight gameplay for Paper and Folia, with custom crops, cooking statio
 
 ## Install
 
-1. Use Paper or Folia for Minecraft 1.21–26.3. Run Java 21 for 1.21.x or Java 25 for 26.x.
-2. Install CraftEngine 26.9.x, 26.10.x, or 26.11.x and the Farmersdelight JAR in `plugins/`. Add FluidCore for fluids or UltimateAdvancementAPI for advancements. The server bundle includes both optional dependencies.
+1. Use Paper or Folia for Minecraft 1.21–26.4.1. Run Java 21 for 1.21.x or Java 25 for 26.x.
+2. Install CraftEngine 26.9–26.12.1 and the same Farmersdelight JAR in `plugins/`. Minecraft 26.4.1 requires CraftEngine 26.12 or later. Add FluidCore for fluids or UltimateAdvancementAPI for advancements. The server bundle includes both optional dependencies.
 3. Extract `farmersdelight/` from the matching content pack into `plugins/CraftEngine/resources/`. Add `farmersdelight_fluids/` if you installed FluidCore. Merge any existing pack edits before replacing files.
 4. Start the server and generate the CraftEngine resource pack for players.
 

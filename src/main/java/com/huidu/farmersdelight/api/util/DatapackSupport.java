@@ -87,7 +87,7 @@ public final class DatapackSupport {
 
     // The datapack pack_format is version-specific: single value up to 1.21.8, a min_format/max_format
     // range from 1.21.9 onward. Generating it from the running server avoids the "incompatible pack"
-    // warning and keeps the installers working across the whole 1.21~26.3 range.
+    // warning and keeps the installers working across the supported versions.
     public static String renderPackMetadata(String description) {
         PackFormat nativeFormat = RuntimePackFormat.VALUE;
         return renderPackMetadata(description, nativeFormat == null ? packFormatFor(Bukkit.getBukkitVersion()) : nativeFormat);
@@ -100,7 +100,7 @@ public final class DatapackSupport {
 
     private static String renderPackMetadata(String description, PackFormat format) {
         String line = format.range
-                ? "    \"min_format\": " + format.value + ",\n    \"max_format\": " + MAX_RANGE_FORMAT
+                ? "    \"min_format\": " + format.value + ",\n    \"max_format\": " + Math.max(format.value, MAX_RANGE_FORMAT)
                 : "    \"pack_format\": " + format.value;
         return "{\n  \"pack\": {\n" + line + ",\n    \"description\": \"" + description + "\"\n  }\n}\n";
     }
@@ -165,7 +165,8 @@ public final class DatapackSupport {
         return null;
     }
 
-    private static final int MAX_RANGE_FORMAT = 150;
+    // Do not advertise compatibility beyond the latest verified data format.
+    private static final int MAX_RANGE_FORMAT = 129;
 
     private static final PackFormat PACK_FORMAT_1_21 = new PackFormat(48, false);
     private static final PackFormat PACK_FORMAT_1_21_2_3 = new PackFormat(57, false);
@@ -191,6 +192,9 @@ public final class DatapackSupport {
         }
         if (version.contains("1.21.6") || version.contains("1.21.7") || version.contains("1.21.8")) {
             return PACK_FORMAT_1_21_6_8;
+        }
+        if (version.matches("26\\.4\\.1(?:[-+.].*)?")) {
+            return new PackFormat(129, true);
         }
         return PACK_FORMAT_RANGE;
     }

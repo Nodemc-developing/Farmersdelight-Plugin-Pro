@@ -32,7 +32,16 @@ class DatapackSupportTest {
     void newerVersionsUseARangeAndCannotMatchTheEarlyVersionPrefix(String version) {
         String metadata = DatapackSupport.renderPackMetadata("Verification", version);
         assertTrue(metadata.contains("\"min_format\": 88"));
-        assertTrue(metadata.contains("\"max_format\": 150"));
+        assertTrue(metadata.contains("\"max_format\": 129"));
+        assertFalse(metadata.contains("\"pack_format\""));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"26.4.1", "26.4.1.build.90-beta", "26.4.1-R0.1-SNAPSHOT"})
+    void usesTheDataFormatEvenWhenNativeVersionLookupIsUnavailable(String version) {
+        String metadata = DatapackSupport.renderPackMetadata("Verification", version);
+        assertTrue(metadata.contains("\"min_format\": 129"));
+        assertTrue(metadata.contains("\"max_format\": 129"));
         assertFalse(metadata.contains("\"pack_format\""));
     }
 

@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CraftEngineBaselineTest {
     @Test void stableRebuildsAndExistingSnapshotFamilyUseVersionMetadata() {
-        for (String release : List.of("26.9", "26.9.1", "26.9.2", "26.10", "26.10.1", "26.11", "26.11.1"))
+        for (String release : List.of("26.9", "26.9.1", "26.9.2", "26.10", "26.10.1", "26.11", "26.11.1", "26.12", "26.12.1", "26.12.10"))
             for (String suffix : List.of("", "-rebuilt", "+build.42", "-SNAPSHOT"))
                 assertEquals(release, CraftEngineBaseline.versionFamily(release + suffix));
         for (String version : List.of("26.10", "26.10-SNAPSHOT", "26.10-20260929.192451-4"))
@@ -19,7 +19,7 @@ class CraftEngineBaselineTest {
     }
 
     @Test void neighboringVersionsAndMalformedLabelsDoNotMatchByPrefix() {
-        for (String version : List.of("26.8.1", "26.90", "26.9.01", "26.10.", "26.12", "26.9.2-", "26.9.2/invalid", ""))
+        for (String version : List.of("26.8.1", "26.90", "26.9.01", "26.10.", "26.120", "26.12.01", "26.13", "26.9.2-", "26.9.2/invalid", ""))
             assertThrows(IllegalStateException.class, () -> CraftEngineBaseline.versionFamily(version), version);
         assertThrows(IllegalStateException.class, () -> CraftEngineBaseline.versionFamily(null));
     }

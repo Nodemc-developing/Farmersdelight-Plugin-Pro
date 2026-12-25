@@ -8,8 +8,8 @@
 
 ## 安装
 
-1. 使用 Minecraft 1.21–26.3 的 Paper 或 Folia。1.21.x 用 Java 21，26.x 用 Java 25。
-2. 将 CraftEngine 26.9.x、26.10.x 或 26.11.x 与本插件放入 `plugins/`。需要流体时安装 FluidCore，需要成就时安装 UltimateAdvancementAPI。服务端整合包已附这两个依赖。
+1. 使用 Minecraft 1.21–26.4.1 的 Paper 或 Folia。1.21.x 用 Java 21，26.x 用 Java 25。
+2. 所有版本共用同一个插件 JAR。将它与 CraftEngine 26.9–26.12.1 放入 `plugins/`。Minecraft 26.4.1 需要 CraftEngine 26.12 或更高版本。需要流体时安装 FluidCore，需要成就时安装 UltimateAdvancementAPI。服务端整合包已附这两个依赖。
 3. 将对应内容包的 `farmersdelight/` 解压到 `plugins/CraftEngine/resources/`。已安装 FluidCore 的服务器也可加入 `farmersdelight_fluids/`。已有自定义内容时，先合并自己的修改。
 4. 启动服务器，用 CraftEngine 生成客户端资源包。
 

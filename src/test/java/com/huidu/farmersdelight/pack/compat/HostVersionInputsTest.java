@@ -12,14 +12,16 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 class HostVersionInputsTest {
+    private static final String HOST = System.getProperty("fd.testMinecraft", "26.3");
+
     @Test void nestedSelectorsResolveTheActualHostVersionAndKeepOriginalContainers() {
-        assertEquals(260300, VersionHelper.version);
+        assertEquals(HOST.equals("26.4.1") ? 260401 : 260300, VersionHelper.version);
         Map<String, Object> feature = ordered("$$>=26.3", Map.of("type", "minecraft:simple_block",
                 "to_place", Map.of("state", "farmersdelight:cabbage")),
                 "$$26.1~26.2", Map.of("type", "old", "config", Map.of("to_place", "old")),
                 "$$fallback", Map.of("type", "fallback"));
         Map<String, Object> input = Map.of("definition", Map.of("feature", feature,
-                "placement", Map.of("$$26.3", List.of(Map.of("type", "minecraft:offset")),
+                "placement", Map.of("$$" + HOST, List.of(Map.of("type", "minecraft:offset")),
                         "$$fallback", List.of("old"))));
         var result = HostVersionInputs.expand(null, input);
         var definition = (Map<?, ?>) result.get("definition");
@@ -31,9 +33,9 @@ class HostVersionInputsTest {
     }
 
     @Test void hostRangeBoundariesFallbackAndLastMatchingBranchStayIntact() {
-        Map<String, Object> input = Map.of("range", ordered("$$26.2~26.3", "included", "$$fallback", "wrong"),
-                "fallback", ordered("$$<26.3", "wrong", "$$>26.3", "wrong", "$$fallback", "kept"),
-                "last", ordered("$$>=26.1", "earlier", "$$26.3", "last", "$$fallback", "wrong"));
+        Map<String, Object> input = Map.of("range", ordered("$$26.2~" + HOST, "included", "$$fallback", "wrong"),
+                "fallback", ordered("$$<" + HOST, "wrong", "$$>" + HOST, "wrong", "$$fallback", "kept"),
+                "last", ordered("$$>=26.1", "earlier", "$$" + HOST, "last", "$$fallback", "wrong"));
         var result = HostVersionInputs.expand(null, input);
         assertEquals("included", result.get("range"));
         assertEquals("kept", result.get("fallback"));

@@ -70,7 +70,7 @@ class ResourceLoadingRaceTest {
     }
 
     @Test void closeWhileAnOldGenerationBuildsPreventsResealingRestoredPackRoots() throws Exception {
-        ExternalContentCoordinator coordinator = coordinatorWithoutHostInstallation();
+        ExternalContentCoordinator coordinator = coordinatorWithoutHostInstallation(directory);
         Pack pack = new Pack(directory.resolve("pack"), new PackMeta("test", "test", "1", "food"), true, new String[0]);
         Path[] originals = pack.resourcePackFolders().clone();
         assertTrue(originals.length > 0, "This real host Pack must expose a resource root");
@@ -129,7 +129,7 @@ class ResourceLoadingRaceTest {
         assertFalse(gate.folderSources.contains(directory.resolve("late")));
     }
 
-    private ExternalContentCoordinator coordinatorWithoutHostInstallation() throws Exception {
+    static ExternalContentCoordinator coordinatorWithoutHostInstallation(Path directory) throws Exception {
         // Host installation is excluded; close() and the real sealing method run against a real Pack.
         Class<?> unsafe = Class.forName("sun.misc.Unsafe");
         var singleton = unsafe.getDeclaredField("theUnsafe"); singleton.setAccessible(true);

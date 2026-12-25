@@ -4,9 +4,9 @@
 
 ## 支持环境
 
-- 目标范围：**Paper/Folia，Minecraft 1.21–26.3**。具体已验证构建和旧客户端表现差异见 [COMPATIBILITY.md](COMPATIBILITY.md)；适配分支存在不代表逐一验证了所有核心构建。
+- 目标范围：**Paper/Folia，Minecraft 1.21–26.4.1**。具体已验证构建和旧客户端表现差异见 [COMPATIBILITY.md](COMPATIBILITY.md)；适配分支存在不代表逐一验证了所有核心构建。
 - 服务端 **1.21.x 使用 Java 21，26.x 使用 Java 25**；构建工具链使用 JDK 25。FD 与 FluidCore 均输出 Java 21 字节码，FD 通用业务按 Paper 1.21 API 编译。
-- CraftEngine **26.9.x、26.10.x、26.11.x** 共用同一个 FD 插件 JAR。FD 启动时检查版本号和所需 API，加载内容时还会检查解析器和资源结构。
+- CraftEngine **26.9–26.12.1** 共用同一个 FD 插件 JAR。Minecraft 26.4.1 需要 CraftEngine 26.12 或更高版本。FD 启动时检查版本号和所需 API，加载内容时还会检查解析器和资源结构。
 - 流体玩法需单独安装 `libs/` 中的兼容版 **FluidCore 0.1.0-SNAPSHOT**；成就需单独安装 **UltimateAdvancementAPI 2.8.1-pro.3**，其中包含十组原生适配器。两项依赖均不打入本插件或 API JAR；仅升级 FD 不会让旧依赖自动获得版本覆盖。
 
 依赖构建、对应源码、构建步骤与授权见 [libs/README.md](../libs/README.md)。
@@ -25,10 +25,10 @@ git clone https://github.com/IOVEYOUMC0/FarmersdelightPluginWiKi.git wiki
 ./gradlew build
 ```
 
-发布版默认使用 CraftEngine 官方 Maven 仓库中的 **26.9** API 编译。要保留这个编译基线并使用 **26.11** API 运行测试，可执行
+发布版默认使用 CraftEngine 官方 Maven 仓库中的 **26.9** API 编译。要保留这个编译基线并使用 **26.12.1** API 运行测试，可执行
 
 ```text
-./gradlew test -PceTestVersion=26.11
+./gradlew test -PceTestVersion=26.12.1
 ```
 
 要使用本地 CraftEngine 服务端 JAR 编译和测试，可执行

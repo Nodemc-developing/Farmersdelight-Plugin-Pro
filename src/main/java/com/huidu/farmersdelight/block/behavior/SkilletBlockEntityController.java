@@ -14,6 +14,7 @@ import net.momirealms.craftengine.core.item.Item;
 import net.momirealms.craftengine.core.item.component.DataComponentKeys;
 import net.momirealms.craftengine.core.plugin.CraftEngine;
 import net.momirealms.craftengine.core.util.Direction;
+import net.momirealms.craftengine.core.world.Container;
 import net.momirealms.craftengine.core.world.WorldPosition;
 import net.momirealms.craftengine.core.world.WorldlyContainer;
 import net.momirealms.craftengine.libraries.nbt.CompoundTag;
@@ -294,6 +295,11 @@ public final class SkilletBlockEntityController extends BlockEntityController im
         Location location = getLocation();
         ItemStack stack = asBukkitStack(item);
         return manager != null && location != null && manager.canAcceptHopperInput(location, stack);
+    }
+
+    // CraftEngine 26.12 narrowed the destination type. Keep both JVM descriptors.
+    public boolean canTakeItem(Container into, int slot, Item item) {
+        return canTakeItem((Object) into, slot, item);
     }
 
     @Override

@@ -14,6 +14,8 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentMap;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -58,19 +60,44 @@ class ParserConstructionTest {
         @Override protected void parseSection(Pack pack, Path path, Key id, ConfigSection section) { }
     }
 
-    @Test void actualHostSuperclassConstructorCannotObserveAnUninitializedDelegate() throws Exception {
+    @Test void actualHostSuperclassConstructorCannotObserveAnUninitializedDelegate(
+            @org.junit.jupiter.api.io.TempDir Path directory) throws Exception {
+        var owner = ResourceLoadingRaceTest.coordinatorWithoutHostInstallation(directory);
         for (ConfigParser delegate : List.of(new SynchronousItems(), new AsynchronousItems())) {
             Class<?> type = Class.forName(ExternalContentCoordinator.class.getName() + "$PrioritizingParser");
             var constructor = type.getDeclaredConstructor(ExternalContentCoordinator.class, ConfigParser.class);
             constructor.setAccessible(true);
             // The constructor does not access coordinator state. Its real host superclass still runs.
-            ConfigParser wrapper = (ConfigParser) constructor.newInstance(null, delegate);
+            ConfigParser wrapper = (ConfigParser) constructor.newInstance(owner, delegate);
             assertEquals(delegate.async(), wrapper.async());
             assertSame(STAGE, wrapper.loadingStage());
             assertEquals(List.of(DEPENDENCY), wrapper.dependencies());
             assertArrayEquals(new String[]{"items"}, wrapper.sectionId());
             assertTrue(ExternalContentCoordinator.field(IdConfigParser.class, "idToPath").get(wrapper) instanceof ConcurrentMap);
         }
+    }
+
+    @Test void realHostExposesThePrivateMembersUsedByTheContentAdapter() throws Exception {
+        String core = "net.momirealms.craftengine.core.";
+        ClassLoader loader = ConfigParser.class.getClassLoader();
+        var items = Class.forName(core + "item.AbstractItemManager", false, loader);
+        for (String field : List.of("VANILLA_TAG_TO_ITEMS", "customItemTags", "VANILLA_ITEM_TO_TAGS")) {
+            ExternalContentCoordinator.typedField(items, field, Map.class);
+        }
+        var parser = Class.forName(core + "item.AbstractItemManager$ItemParser", false, loader);
+        ExternalContentCoordinator.typedField(parser, "configStorage", List.class);
+        ExternalContentCoordinator.typedField(parser, "pendingConfigSections", List.class);
+        ExternalContentCoordinator.typedField(parser, "idToPath", Map.class);
+        assertEquals(void.class, parser.getDeclaredMethod("parseSection", Pack.class, Path.class, Key.class,
+                ConfigSection.class).getReturnType());
+        var packs = Class.forName(core + "pack.AbstractPackManager", false, loader);
+        ExternalContentCoordinator.typedField(packs, "sectionParsers", Map.class);
+        var cache = Class.forName(core + "pack.PackCacheData", false, loader);
+        ExternalContentCoordinator.typedField(cache, "externalFolders", Set.class);
+        ExternalContentCoordinator.typedField(cache, "externalZips", Set.class);
+        ExternalContentCoordinator.typedField(ConstantBoundRegistry.class, "byValue", Map.class);
+        ExternalContentCoordinator.typedField(ConstantBoundRegistry.class, "toId", Map.class);
+        ExternalContentCoordinator.field(Class.forName(core + "registry.Holder$Reference", false, loader), "value");
     }
 
     @Test void loadingFieldsRejectChangedContainerTypesBeforeInstallingAParser() throws Exception {

@@ -972,7 +972,7 @@ public final class DebugToolsCommand {
     }
 
     private void activateCookingPot(Location location) {
-        CookingPotBlockBehavior.markRecentlyPlaced(location);
+        // Scheduled debug placement has no player interaction to debounce.
         CookingPotBlockEntity entity = CookingPotBlockBehavior.getOrCreateBlockEntity(location);
         applyCookingPotDebugState(entity, location);
         BlockPosKey posKey = new BlockPosKey(location);

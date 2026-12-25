@@ -874,10 +874,11 @@ public class RicePlantListener implements Listener {
         // Reuse the planted block's own sound group so rice placement sounds like
         // a natural block placement rather than a hardcoded custom sound.
         SoundGroup soundGroup = plantLocation.getBlock().getBlockData().getSoundGroup();
-        if (soundGroup != null) {
+        Sound placeSound = soundGroup == null ? null : soundGroup.getPlaceSound();
+        if (placeSound != null) {
             player.playSound(
                     plantLocation.clone().add(0.5, 0.5, 0.5),
-                    soundGroup.getPlaceSound(),
+                    placeSound,
                     soundGroup.getVolume(),
                     soundGroup.getPitch()
             );

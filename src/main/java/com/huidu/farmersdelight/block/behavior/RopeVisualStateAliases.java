@@ -4,6 +4,7 @@ import net.momirealms.craftengine.core.block.AutoStateGroup;
 import net.momirealms.craftengine.core.block.BlockStateWrapper;
 import net.momirealms.craftengine.core.pack.allocator.VisualBlockStateAllocator;
 
+import java.lang.reflect.Method;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -12,6 +13,33 @@ import java.util.function.Predicate;
 public final class RopeVisualStateAliases {
     private RopeVisualStateAliases() { }
     private static final String WET_ALIAS = "kelp[id=farmersdelight:rope/waterlogged]";
+
+    // The allocator descriptor is stable, but CE 26.12 changed AutoStateGroup from an
+    // enum to an interface. Bind test on the runtime type to avoid a fixed call opcode.
+    private record Group(AutoStateGroup value, Method testMethod) implements Predicate<BlockStateWrapper> {
+        static Group resolve(String name) {
+            Class<?> constants;
+            try {
+                constants = Class.forName("net.momirealms.craftengine.core.block.AutoStateGroups");
+            } catch (ClassNotFoundException legacy) {
+                constants = AutoStateGroup.class;
+            }
+            try {
+                return new Group((AutoStateGroup) constants.getField(name).get(null),
+                        AutoStateGroup.class.getMethod("test", BlockStateWrapper.class));
+            } catch (ReflectiveOperationException failure) {
+                throw new IllegalStateException("Cannot resolve CraftEngine visual group " + name, failure);
+            }
+        }
+
+        @Override public boolean test(BlockStateWrapper state) {
+            try {
+                return (boolean) testMethod.invoke(value, state);
+            } catch (ReflectiveOperationException failure) {
+                throw new IllegalStateException("Cannot test CraftEngine visual group", failure);
+            }
+        }
+    }
 
     // The order is the existing content pack's sixteen connection appearances.
     private static final String[] LEGACY_APPEARANCES = {
@@ -35,16 +63,18 @@ public final class RopeVisualStateAliases {
 
     /** Invoke after CE resets/loads its allocator and before its block definition parser runs. */
     public static int install(VisualBlockStateAllocator allocator) {
+        Group vines = Group.resolve("TWISTING_VINES");
+        Group kelp = Group.resolve("KELP");
         synchronized (allocator) {
-            Map<String, BlockStateWrapper> aliases = choose(allocator.cachedBlockStates(), AutoStateGroup.TWISTING_VINES::test);
+            Map<String, BlockStateWrapper> aliases = choose(allocator.cachedBlockStates(), vines);
             int completed = 0;
             for (var entry : aliases.entrySet()) {
                 // CE's cachedBlockStates view is immutable. Completing the public allocation future also
                 // avoids the allocator's duplicate-candidate guard when an old key has reserved this state.
-                if (allocator.requestAutoState(entry.getKey(), AutoStateGroup.TWISTING_VINES).complete(entry.getValue())) ++completed;
+                if (allocator.requestAutoState(entry.getKey(), vines.value()).complete(entry.getValue())) ++completed;
             }
-            for (var entry : chooseWet(allocator.cachedBlockStates(), AutoStateGroup.KELP::test).entrySet()) {
-                if (allocator.requestAutoState(entry.getKey(), AutoStateGroup.KELP).complete(entry.getValue())) ++completed;
+            for (var entry : chooseWet(allocator.cachedBlockStates(), kelp).entrySet()) {
+                if (allocator.requestAutoState(entry.getKey(), kelp.value()).complete(entry.getValue())) ++completed;
             }
             return completed;
         }
