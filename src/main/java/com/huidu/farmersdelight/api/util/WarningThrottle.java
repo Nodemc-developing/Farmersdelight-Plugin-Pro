@@ -13,7 +13,8 @@ import java.util.function.LongSupplier;
  * the log stays readable. The clock is injectable for tests.
  */
 @ApiStatus.AvailableSince("6")
-final class WarningThrottle {
+@ApiStatus.Internal
+public final class WarningThrottle {
 
     /** Ten minutes: long enough that a broken configuration is reported once per session in practice. */
     public static final long DEFAULT_COOLDOWN_MILLIS = 600_000L;

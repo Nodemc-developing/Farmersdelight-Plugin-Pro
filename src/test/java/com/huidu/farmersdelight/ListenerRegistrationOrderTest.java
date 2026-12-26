@@ -1,6 +1,7 @@
 package com.huidu.farmersdelight;
 
 import com.huidu.farmersdelight.api.util.PluginManagerGuard;
+import com.huidu.farmersdelight.compat.CropSeasons;
 import com.huidu.farmersdelight.listener.BackstabListener;
 import com.huidu.farmersdelight.listener.BlockBreakListener;
 import com.huidu.farmersdelight.loot.BurningDeathTracker;
@@ -151,7 +152,8 @@ class ListenerRegistrationOrderTest {
             TagDatapackInstaller.class,
             VillagerTradeListener.class,
             ChunkLoadListener.class,
-            CookingPotWakeListener.class);
+            CookingPotWakeListener.class,
+            CropSeasons.class);
 
     @Test
     void visualAndWorldHandlersAreBuiltInRegistrationOrder() {

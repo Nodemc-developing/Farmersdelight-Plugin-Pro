@@ -20,6 +20,7 @@ import com.huidu.farmersdelight.block.behavior.SkilletBlockBehavior;
 import com.huidu.farmersdelight.block.behavior.StoveCookingBlockBehavior;
 import com.huidu.farmersdelight.block.behavior.TallCropBlockBehavior;
 import com.huidu.farmersdelight.block.behavior.WildRiceBlockBehavior;
+import com.huidu.farmersdelight.compat.CropSeasons;
 import com.huidu.farmersdelight.listener.BlockPlaceListener;
 import com.huidu.farmersdelight.listener.CraftEngineWatchdogListener;
 import com.huidu.farmersdelight.listener.FoodEatListener;
@@ -52,6 +53,7 @@ import com.huidu.farmersdelight.gui.recipebook.ReadOnlyRecipeWindows;
 import com.huidu.farmersdelight.i18n.I18n;
 import com.huidu.farmersdelight.loot.KnifeDropHandler;
 import com.huidu.farmersdelight.manager.BuffBossbarManager;
+import com.huidu.farmersdelight.manager.BuffSystem;
 import com.huidu.farmersdelight.manager.DatapackCoordinator;
 import com.huidu.farmersdelight.manager.HandleManager;
 import com.huidu.farmersdelight.manager.SkilletManager;
@@ -166,7 +168,7 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
     private TickManager tickManager;
     private TrayManager trayManager;
     private HandleManager handleManager;
-    private BuffBossbarManager buffBossbarManager;
+    final BuffSystem buffSystem = new BuffSystem(this);
     private StoveManager stoveManager;
     private SkilletManager skilletManager;
     private ItemDisplayManager itemDisplayManager;
@@ -212,11 +214,6 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
     private AddonAdvancementRegistry addonAdvancementRegistry;
     private RecipeDiscoveryManager recipeDiscoveryManager;
     private volatile boolean advancementsEnabled;
-    // Master switch for the whole buff system (config buff.enabled). Written by the reload path from the
-    // command thread and read by region/tick threads (effect ticker, buff feeds, api entry points), so it
-    // must be volatile. buff.display.enabled remains a separate, narrower switch that only silences the
-    // display channels while the effects keep running.
-    private volatile boolean buffSystemEnabled = true;
     private volatile StationSettings stationSettings;
     private final List<CuttingBoardInteractionHandler> cuttingBoardInteractionHandlers = new CopyOnWriteArrayList<>();
     private volatile KnifeSettings knifeSettings = new KnifeSettings(Set.of(), Set.of());
@@ -315,7 +312,7 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
     }
 
     public boolean isBuffSystemEnabled() {
-        return buffSystemEnabled;
+        return buffSystem.settings().enabled();
     }
 
     void disableAdvancementSystem() {
@@ -548,12 +545,7 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
                 new com.huidu.farmersdelight.manager.HandheldSkilletFlipListener(skilletManager::markHandheldJump), this);
         trayManager = new TrayManager(this);
         handleManager = new HandleManager(this);
-        buffBossbarManager = new BuffBossbarManager(this);
-        buffBossbarManager.applyConfig(getFirstConfigSection("buff.display", "bossbar"), buffSystemEnabled);
-        EffectManager.applyBossbarStyles(
-                getFirstConfigSection("buff.display.styles", "bossbar.styles"));
-        buffBossbarManager.start();
-        listeners.registerVisualAndWorldHandlers(buffBossbarManager);
+        buffSystem.start(listeners::registerVisualAndWorldHandlers);
 
         listeners.registerDamageTypeDatapack();
 
@@ -717,12 +709,7 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
             }
         });
 
-        runDisableStep("plugin.disable_step_cleanup_bossbars", () -> {
-            if (buffBossbarManager != null) {
-                buffBossbarManager.stop();
-                buffBossbarManager = null;
-            }
-        });
+        runDisableStep("plugin.disable_step_cleanup_bossbars", buffSystem::stop);
 
         runDisableStep("plugin.disable_step_cleanup_item_displays", () -> {
             if (itemDisplayManager != null) {
@@ -979,6 +966,8 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
     void refreshAfterCraftEngineReload() {
         com.huidu.farmersdelight.recipe.RecipePackFiles.invalidatePreparedSections();
         ReloadCacheInvalidator.clear();
+        BuffBossbarManager bars = getBuffBossbarManagerOrNull();
+        if (bars != null) bars.refreshHudGlyphs();
         if (specialRecipeRegistry != null) {
             specialRecipeRegistry.invalidateIndex();
             // Special definitions are published with all recipe managers from the prepared batch.
@@ -1131,11 +1120,8 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         rollback.capture(() -> dropsConfig = oldDropsConfig);
         var oldAdvancementsEnabled = advancementsEnabled;
         rollback.capture(() -> advancementsEnabled = oldAdvancementsEnabled);
-        var oldBuffSystemEnabled = buffSystemEnabled;
-        rollback.capture(() -> {
-            buffSystemEnabled = oldBuffSystemEnabled;
-            CustomBuffRegistry.setSystemEnabled(oldBuffSystemEnabled);
-        });
+        var oldBuffSettings = buffSystem.settings();
+        rollback.capture(() -> buffSystem.configure(oldBuffSettings));
         var oldEnchantmentSettings = enchantmentSettings;
         rollback.capture(() -> enchantmentSettings = oldEnchantmentSettings);
         var oldBackstabEnchantmentEnabled = backstabEnchantmentEnabled;
@@ -1244,7 +1230,7 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
             }
             long managersNanos = System.nanoTime() - phase;
             phase = System.nanoTime();
-            listeners.reload(buffSystemEnabled);
+            listeners.reload(isBuffSystemEnabled());
             if (recipeDiscoveryManager != null) {
                 recipeDiscoveryManager.reloadConfig();
             }
@@ -1533,16 +1519,14 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
     }
 
     private synchronized void loadConfigs() {
-        com.huidu.farmersdelight.effect.EffectManager.configure(getConfig());
+        var buffSettings = BuffSystem.Settings.read(configBootstrap.loadBuffConfig(),
+                getConfigBoolean(true, "buff.enabled"), getFirstConfigSection("buff.display", "bossbar"));
+        EffectManager.configure(getConfig());
         YamlConfiguration worldDataConfig = configFiles.loadWorldData();
         YamlConfiguration loadedDropsConfig = configFiles.loadDrops();
         dropsConfig = loadedDropsConfig;
         advancementsEnabled = getConfig().getBoolean("advancements.enabled", true);
-        // Missing buff.enabled preserves the enabled default.
-        buffSystemEnabled = getConfigBoolean(true, "buff.enabled");
-        // Mirror the switch into the addon-facing registry so its entry points can degrade to no-ops
-        // without reaching back through the plugin singleton from an addon thread.
-        CustomBuffRegistry.setSystemEnabled(buffSystemEnabled);
+        buffSystem.configure(buffSettings);
         EnchantmentSettings loadedEnchantments = EnchantmentSettings.load(
                 getConfig().getConfigurationSection("enchantments"));
         enchantmentSettings = loadedEnchantments;
@@ -1885,6 +1869,10 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         return recipeWindows;
     }
 
+    public CropSeasons cropSeasons() {
+        return listeners.cropSeasons();
+    }
+
     public SchedulerAdapter scheduler() {
         if (scheduler == null) {
             throw new IllegalStateException("Scheduler is not available");
@@ -2082,12 +2070,12 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
     }
 
     public BuffBossbarManager getBuffBossbarManager() {
-        return buffBossbarManager;
+        return buffSystem.bossbarManagerOrNull();
     }
 
     /** Null-tolerant accessor for reload paths that run before the manager exists (or after it is gone). */
     BuffBossbarManager getBuffBossbarManagerOrNull() {
-        return buffBossbarManager;
+        return buffSystem.bossbarManagerOrNull();
     }
 
     public StoveManager getStoveManager() {

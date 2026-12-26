@@ -16,3 +16,9 @@ Copper knife is a plugin extension, not an upstream mod asset. Its independently
 Expanded crate and bag restoration uses the same official feature snapshot: cocoa-bean, glow-berry and sweet-berry bags; apple, chorus-fruit, brown/red-mushroom, golden-apple and golden-carrot crates. Their fixed models, textures and shared crate/bag texture dependencies are unmodified official MIT files, rather than a claim of stable-branch content or imported third-party plugin assets.
 
 The rope bell-tie model is an unmodified official MIT asset from vectorwing/FarmersDelight revision dd8b9b0bfec916a2da88a6d64e3a37f4a02c3259 (1.21). Its exact path and file hash are recorded in ASSET-ORIGINS-RECOVERY.json.
+
+Buff HUD
+
+ASSET-ORIGINS-HUD.json lists the unchanged files from IOVEYOUMC0/Farmersdelight-Plugin
+at bd96bbe0, including their paths and SHA-256 hashes. See NOTICE.txt for the original
+HuiDu_OwO plugin attribution and vectorwing's MIT license for Farmer's Delight assets.

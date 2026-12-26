@@ -3,6 +3,11 @@ Farmersdelight-Plugin-Pro is a Paper/Folia port of the Minecraft mod Farmer's De
 The mod's assets, recipes, item values and game behaviour were carried over, so the
 original work's licence and copyright travel with this plugin.
 
+Seasonal crop growth and buff HUD code adapted from FarmersDelight by HuiDu_OwO
+(AGPL-3.0), revisions dc92ec19 and bd96bbe0. The HUD definitions, fonts and
+textures come from bd96bbe0. See ASSET-ORIGINS-HUD.json in the content pack.
+Source: https://github.com/IOVEYOUMC0/Farmersdelight-Plugin
+
 Integrated villager food-point and seed-reserve rules derive from VillagersDelight
 by HuiDu_OwO (AGPL-3.0-only), revision 26148f212bf893af232320b0deacbbfb5a2e3fb4.
 Integration modifications are maintained by ydxc2009. The original attribution

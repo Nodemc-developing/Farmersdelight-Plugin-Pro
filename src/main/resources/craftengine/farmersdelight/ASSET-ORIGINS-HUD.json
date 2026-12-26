@@ -1,0 +1,20 @@
+{
+  "repository": "https://github.com/IOVEYOUMC0/Farmersdelight-Plugin",
+  "revision": "bd96bbe0ef9cd0ae72b5b118a07c42179b6ecc01",
+  "source_root": "src/main/resources/craftengine/farmersdelight/",
+  "sha256": {
+    "configuration/buff_hud.yml": "e3f1b4050705dfb63074ad2b3e0414b6961d2c959e77501b4694785e63e7bfde",
+    "resourcepack/assets/farmersdelight/font/buff_background.json": "307724b1120d2ca02766b62212da4c1ee746341ce0dd2d89e8f1dd57bd6cf573",
+    "resourcepack/assets/farmersdelight/font/buff_hud.json": "4061b0c898fc6b90fdf902e906605e127709273b058203833be7a6c7ad642d01",
+    "resourcepack/assets/farmersdelight/textures/font/buff_background/border.png": "57a25829143994b603aa9b7cb125137af110df708de02ad8adcf96d7135f2948",
+    "resourcepack/assets/farmersdelight/textures/font/buff_background/fill.png": "3eed8499a157e3bc79ef2400da0bdd9047ef4e065a950397b02395bacf5d1cc5",
+    "resourcepack/assets/farmersdelight/textures/font/buff_background/symbols.png": "4c1a3dac33e8404733596e71675e344aec07fc252f56fd0f0b769a9db4110d1d",
+    "resourcepack/assets/farmersdelight/textures/font/buff_effect/comfort.png": "77f5da0783fdeaab3bffb1408aaf67f6eb66ae7d88f68e50b6c797a93326e0df",
+    "resourcepack/assets/farmersdelight/textures/font/buff_effect/nourishment.png": "90db9866411465556714834c92b7146755645dc78c7833aa4136f29acd69a485",
+    "resourcepack/assets/farmersdelight/textures/font/buff_hud/clock.png": "b11382e7330de611a2a307f175143417a9de80faedd7e9e23af2ea8bc0c9c561",
+    "resourcepack/assets/farmersdelight/textures/font/buff_hud/meter.png": "c168e6240b889372eb83bc0ec10f86e64434058525fdaeaf044be812faabecfb",
+    "resourcepack/assets/farmersdelight/textures/font/buff_hud/rail.png": "507d4a30ca4a31c09b6787d15fb6d1929ad5b1c894c378e7e0292e179c1f2a8f",
+    "resourcepack/assets/farmersdelight/textures/font/buff_hud/rank.png": "0a4a70b5bb6ce22fd17ca0f1274c5274af9e9fa6f129a575582b1a6bdcb784d3",
+    "resourcepack/assets/farmersdelight/textures/font/buff_hud/symbols.png": "bee45baed76747bd6a42a3222fa89d61ee293de5da55fd43fe857019b88690b4"
+  }
+}

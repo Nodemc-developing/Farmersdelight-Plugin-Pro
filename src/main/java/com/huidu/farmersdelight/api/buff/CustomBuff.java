@@ -20,7 +20,10 @@ public interface CustomBuff {
         return false;
     }
 
-    /** Whether harmful-only content functions may select this buff. */
+    /**
+     * Whether content functions restricted to harmful effects may select this buff. A buff that only helps the
+     * player leaves this false, which is the default.
+     */
     default boolean isHarmful() {
         return false;
     }
@@ -35,6 +38,25 @@ public interface CustomBuff {
 
     default String nameKey() {
         return "";
+    }
+
+    default BuffDisplaySettings display() {
+        return BuffDisplaySettings.DEFAULT;
+    }
+
+    /** RGB for the icon HUD meter, or -1 to use the shared palette. */
+    default int effectColor() {
+        return -1;
+    }
+
+    /** RGB of the ambient potion particle at the current level, or -1 to suppress it. */
+    default int particleColor(int level) {
+        return -1;
+    }
+
+    /** Probability from 0 to 1 after this buff wins the player's single particle slot. */
+    default double particleChance(int level) {
+        return 1.0;
     }
 
     default void saveState(Player player) {

@@ -10,6 +10,7 @@ import com.huidu.farmersdelight.block.behavior.OrganicCompostBlockBehavior;
 import com.huidu.farmersdelight.block.behavior.RichSoilBlockBehavior;
 import com.huidu.farmersdelight.block.behavior.RichSoilFarmlandBlockBehavior;
 import com.huidu.farmersdelight.block.behavior.RopeBlockBehavior;
+import com.huidu.farmersdelight.block.behavior.SeasonCropBehavior;
 import com.huidu.farmersdelight.block.behavior.SkilletBlockBehavior;
 import com.huidu.farmersdelight.block.behavior.StoveCookingBlockBehavior;
 import com.huidu.farmersdelight.block.behavior.TallCropBlockBehavior;
@@ -59,6 +60,8 @@ public final class BehaviorRegistrar {
         registerBehavior(Constants.BEHAVIOR_CUTTING_BOARD, CuttingBoardBlockBehavior.FACTORY);
         registerBehavior(Constants.BEHAVIOR_SKILLET, SkilletBlockBehavior.FACTORY);
         registerBehavior(Constants.BEHAVIOR_STOVE, StoveCookingBlockBehavior.FACTORY);
+        registerBehavior(Constants.BEHAVIOR_SEASON_CROP, SeasonCropBehavior.factory(
+                plugin == null ? new com.huidu.farmersdelight.compat.CropSeasons() : plugin.cropSeasons()));
         registerBehavior(Constants.BEHAVIOR_TALL_CROP, TallCropBlockBehavior.FACTORY);
         registerBehavior(Constants.BEHAVIOR_TATAMI, TatamiPairingBehavior.factory(plugin));
         registerBehavior(Constants.BEHAVIOR_WILD_RICE, WildRiceBlockBehavior.FACTORY);

@@ -2,8 +2,8 @@ package com.huidu.farmersdelight;
 
 import com.huidu.farmersdelight.api.util.PluginManagerGuard;
 import com.huidu.farmersdelight.block.behavior.MushroomColonyBehavior;
+import com.huidu.farmersdelight.compat.CropSeasons;
 import com.huidu.farmersdelight.effect.EffectListener;
-import com.huidu.farmersdelight.effect.EffectManager;
 import com.huidu.farmersdelight.i18n.I18n;
 import com.huidu.farmersdelight.listener.AchievementListener;
 import com.huidu.farmersdelight.listener.BackstabListener;
@@ -74,6 +74,8 @@ final class ListenerRegistry {
 
     // Handlers that drive their own repeating task.
     private HorseFeedTemptListener horseFeedTemptListener;
+    private final CropSeasons cropSeasons = new CropSeasons();
+
     private EffectListener effectListener;
     private ChunkLoadListener chunkLoadListener;
 
@@ -197,7 +199,8 @@ final class ListenerRegistry {
                 // furnace burn times are configured in CraftEngine item definitions.
                 new VillagerTradeListener(),
                 new ChunkLoadListener(plugin),
-                new CookingPotWakeListener(plugin));
+                new CookingPotWakeListener(plugin),
+                cropSeasons);
     }
 
     /**
@@ -220,6 +223,7 @@ final class ListenerRegistry {
             plugin.queueDatapackReload(I18n.formatConsole("plugin.datapack_reason_apply_tag_changes"));
         }
         chunkLoadListener.loadAlreadyLoadedChunks();
+        cropSeasons.start(plugin);
     }
 
     /** Records the world-facing handlers this registry later has to consult or tear down. */
@@ -258,10 +262,6 @@ final class ListenerRegistry {
         }
     }
 
-    private org.bukkit.configuration.ConfigurationSection configuredBuffSection() {
-        return plugin.getFirstConfigSection("buff.display", "bossbar");
-    }
-
     StrawDropListener strawDropListener() {
         return strawDropListener;
     }
@@ -276,6 +276,10 @@ final class ListenerRegistry {
 
     RopeBlockListener ropeBlockListener() {
         return ropeBlockListener;
+    }
+
+    CropSeasons cropSeasons() {
+        return cropSeasons;
     }
 
     ChunkLoadListener chunkLoadListener() {
@@ -329,12 +333,7 @@ final class ListenerRegistry {
         if (enchantmentDatapackInstaller != null) {
             enchantmentDatapackInstaller.installToPrimaryWorld(plugin.getPrimaryWorld());
         }
-        BuffBossbarManager bars = plugin.getBuffBossbarManagerOrNull();
-        if (bars != null) {
-            bars.applyConfig(configuredBuffSection(), buffSystemEnabled);
-            EffectManager.applyBossbarStyles(
-                    plugin.getFirstConfigSection("buff.display.styles", "bossbar.styles"));
-        }
+        plugin.buffSystem.reload();
         // The buff ticker is armed on demand, so a reload that switches the system back on has to re-arm it
         // for players who still hold a buff, and a reload that switches it off has to stop the running pass.
         if (effectListener != null) {
@@ -421,6 +420,7 @@ final class ListenerRegistry {
      */
     void stop() {
         HandlerList.unregisterAll((Plugin) plugin);
+        cropSeasons.stop();
         RicePlantListener.shutdownActive();
         BurningDeathTracker.clear();
         InventoryViewerTracker.clear();

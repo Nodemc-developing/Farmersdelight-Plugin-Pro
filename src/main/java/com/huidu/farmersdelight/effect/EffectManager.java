@@ -3,6 +3,7 @@ package com.huidu.farmersdelight.effect;
 import com.huidu.farmersdelight.FarmersDelightPlugin;
 import com.huidu.farmersdelight.api.buff.BuffBossbar;
 import com.huidu.farmersdelight.api.buff.CustomBuffRegistry;
+import com.huidu.farmersdelight.manager.BuffParticleManager;
 import com.huidu.farmersdelight.api.config.ConfigSectionReader;
 import com.huidu.farmersdelight.api.text.FarmersDelightText;
 import com.huidu.farmersdelight.util.CompatAttributes;
@@ -184,6 +185,7 @@ public final class EffectManager {
         }
         putBuff(playerId, kind, new BuffState(result[0], newInitial, result[1], kind.generation));
         EffectListener.trackPlayer(player);
+        BuffParticleManager.sync(player, CustomBuffRegistry.byId(kind.bossbarKey.toString()), result[1]);
         if (kind == BuffKind.NOURISHMENT) {
             NourishmentFoodListener.effectChanged(player);
             var advMgr = FarmersDelightPlugin.getInstance().getAdvancementManager();
@@ -402,6 +404,7 @@ public final class EffectManager {
         BuffState previous = getBuff(player.getUniqueId(), kind);
         putBuff(player.getUniqueId(), kind, new BuffState(ticks, Math.max(ticks, previous.initial()), Math.max(1, level), kind.generation));
         EffectListener.trackPlayer(player);
+        BuffParticleManager.sync(player, CustomBuffRegistry.byId(kind.bossbarKey.toString()), Math.max(1, level));
         if (kind == BuffKind.NOURISHMENT) NourishmentFoodListener.effectChanged(player);
         return true;
     }

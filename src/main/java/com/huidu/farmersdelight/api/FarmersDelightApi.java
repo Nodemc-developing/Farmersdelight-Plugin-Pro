@@ -69,6 +69,8 @@ public final class FarmersDelightApi {
             "item-delivery-receipts",
             // Custom buff registry + the buff bossbar render channels.
             "buffs",
+            "buff-display-metadata",
+            "buff-particles",
             // com.huidu.farmersdelight.api.block: station identification and read-only snapshots.
             "station-query",
             // FarmersDelightHarvestEvent for the Java-side harvest handlers.

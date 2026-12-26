@@ -117,7 +117,7 @@ public final class VillagerCrop {
         managed = definition == null ? null : ManagedCropBlockBehavior.byId(definition.id());
         tall = definition == null ? null : TallCropBlockBehavior.getBehavior(definition.id());
         tomato = definition == null ? null : TomatoVineBlockBehavior.getBehavior(definition.id());
-        plantingCrop = planting == null ? null : CustomBlockUtils.getBehavior(planting.defaultState(), CropBlockBehavior.class);
+        plantingCrop = planting == null ? null : CustomBlockUtils.cropBehavior(planting.defaultState());
         plantingBush = planting == null ? null : CustomBlockUtils.getBehavior(planting.defaultState(), BushBlockBehavior.class);
         bridge = null; customConfig = null;
     }
@@ -467,7 +467,7 @@ public final class VillagerCrop {
                 }
             }
         }
-        CropBlockBehavior crop = CustomBlockUtils.getBehavior(state, CropBlockBehavior.class);
+        CropBlockBehavior crop = CustomBlockUtils.cropBehavior(state);
         if (crop != null && crop.isBoneMealTarget && !crop.isMaxAge(state))
             addGrowth(changes, block, state.with(crop.ageProperty, Math.min(crop.ageProperty.max, state.get(crop.ageProperty) + Math.max(0, crop.boneMealBonus.getInt()))));
     }
@@ -588,7 +588,7 @@ public final class VillagerCrop {
         if (managed != null) return managed.ageProperty();
         TallCropBlockBehavior tall = TallCropBlockBehavior.getBehavior(definition.id());
         if (tall != null) return tall.villagerSettings().ageProperty();
-        CropBlockBehavior crop = CustomBlockUtils.getBehavior(definition.defaultState(), CropBlockBehavior.class);
+        CropBlockBehavior crop = CustomBlockUtils.cropBehavior(definition.defaultState());
         if (crop != null) return crop.ageProperty;
         for (String name : List.of("age", "growth", "stage")) {
             Property<?> property = definition.getProperty(name);

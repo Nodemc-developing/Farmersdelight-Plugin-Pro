@@ -20,6 +20,8 @@ import java.util.HashSet;
 public final class ConfigBootstrap {
 
     private static final String WORLD_DATA_FILE = "world-data.yml";
+    private static final String BUFF_FILE = "buff-config.yml";
+    private static final List<String> BUFF_REGISTRIES = List.of("particles.buffs", "display.buffs", "display.styles");
     private static final String DROPS_FILE = "drops.yml";
     private static final String DISPLAY_OVERRIDES_FILE = "display-overrides.yml";
 
@@ -42,7 +44,7 @@ public final class ConfigBootstrap {
             "tags");
 
     /**
-     * The four auxiliary files plus {@code config.yml}, all treated the same way: install when missing or
+     * The auxiliary files plus {@code config.yml}, all treated the same way: install when missing or
      * unreadable, back up before replacing, never overwrite an existing file. Only the first install differs:
      * {@code config.yml} is written through Bukkit so the plugin's own defaults stay in sync with the file.
      */
@@ -50,6 +52,7 @@ public final class ConfigBootstrap {
             new ManagedFile("config.yml", true),
             new ManagedFile("gui.yml", false),
             new ManagedFile(WORLD_DATA_FILE, false),
+            new ManagedFile(BUFF_FILE, false),
             new ManagedFile(DROPS_FILE, false),
             new ManagedFile(DISPLAY_OVERRIDES_FILE, false));
 
@@ -99,6 +102,7 @@ public final class ConfigBootstrap {
         validateFile("config.yml", plugin.getSourceConfig(), readBundledYaml("config.yml"),
                 CONFIG_POLICY.registrySections());
         validateExternalTypes(WORLD_DATA_FILE, WORLD_DATA_REGISTRY_SECTIONS);
+        validateExternalTypes(BUFF_FILE, BUFF_REGISTRIES);
         validateExternalTypes(DROPS_FILE, DROPS_REGISTRY_SECTIONS);
         validateExternalTypes(DISPLAY_OVERRIDES_FILE, DISPLAY_OVERRIDES_REGISTRY_SECTIONS);
         Path guiPath = plugin.getDataFolder().toPath().resolve("gui.yml");
@@ -244,6 +248,10 @@ public final class ConfigBootstrap {
         return loadExternalConfig(WORLD_DATA_FILE, WORLD_DATA_REGISTRY_SECTIONS);
     }
 
+    public YamlConfiguration loadBuffConfig() {
+        return loadExternalConfig(BUFF_FILE, BUFF_REGISTRIES);
+    }
+
     public YamlConfiguration loadDropsConfig() {
         return loadExternalConfig(DROPS_FILE, DROPS_REGISTRY_SECTIONS);
     }
@@ -254,6 +262,12 @@ public final class ConfigBootstrap {
             // Shares the validation pass's parse. This is the one reader that may add missing keys in place,
             // which is why the mutated instance is stored back rather than being left to diverge from the cache.
             YamlConfiguration existing = readUserYaml(configPath, true);
+            if (BUFF_FILE.equals(fileName)) {
+                // Preserve malformed sections for validation instead of silently replacing them with defaults.
+                for (String path : List.of("particles", "display", "display.overflow", "display.background")) {
+                    if (existing.isSet(path) && !existing.isConfigurationSection(path)) return existing;
+                }
+            }
             YamlConfiguration bundled = readBundledYaml(fileName);
             if (bundled == null) {
                 return existing;
@@ -435,7 +449,7 @@ public final class ConfigBootstrap {
 
     /** Parses the files a reload needs up front, so validation and the load pass share one read each. */
     public void prefetchReloadFiles() {
-        for (String fileName : new String[]{"config.yml", "gui.yml", DROPS_FILE, WORLD_DATA_FILE,
+        for (String fileName : new String[]{"config.yml", "gui.yml", BUFF_FILE, DROPS_FILE, WORLD_DATA_FILE,
                 DISPLAY_OVERRIDES_FILE}) {
             Path path = plugin.getDataFolder().toPath().resolve(fileName);
             if (Files.notExists(path)) {

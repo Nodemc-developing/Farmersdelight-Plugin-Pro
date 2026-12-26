@@ -51,3 +51,12 @@ modules and the Apache-2.0 API module with uniquely named license files.
 The matching compile-only server JAR and complete corresponding source archive are
 provided in `libs/`; install the server JAR separately to use fluid features.
 See [the dependency guide](libs/README.md#fluidcore-dependency).
+
+## Seasonal crops and buff HUD
+
+The plugin adapts [seasonal growth](https://github.com/IOVEYOUMC0/Farmersdelight-Plugin/commit/dc92ec1930caee331fb2833478eca4699adc1820)
+and the [buff HUD](https://github.com/IOVEYOUMC0/Farmersdelight-Plugin/commit/bd96bbe0ef9cd0ae72b5b118a07c42179b6ecc01)
+from HuiDu_OwO's FarmersDelight plugin (AGPL-3.0). The standalone pack ships the
+unchanged HUD configuration, fonts and textures listed in the
+[HUD asset manifest](src/main/resources/craftengine/farmersdelight/ASSET-ORIGINS-HUD.json).
+The [distributed notice](src/main/resources/NOTICE.txt) retains vectorwing's MIT terms for Farmer's Delight assets.
