@@ -11,16 +11,14 @@ The plugin bundles and relocates the following libraries into its own namespace:
 | --- | --- | --- | --- |
 | Sparrow YAML | 1.0.22 | https://github.com/Xiao-MoMi/sparrow-yaml | GPL-3.0 |
 | Sparrow UI | beta.38 | https://github.com/Catnies/sparrow-ui | Apache-2.0 |
-| SQLite JDBC | 3.53.4.0 | https://github.com/xerial/sqlite-jdbc | Apache-2.0; bundled native dependencies retain their notices |
 
 The license texts are included under `META-INF/licenses/` in the plugin JAR. Sparrow UI's
 embedded `sparrow-ui-proxy.jarinjar` is preserved; its runtime proxy installer uses the
 relocated package name. Neither library is included in the API-only JAR.
 
-SQLite JDBC remains in its original `org.sqlite` namespace because its native JNI bindings
-require those names. It lives in this plugin's private classloader. The JAR retains
-`META-INF/maven/org.xerial/sqlite-jdbc/LICENSE` and `LICENSE.zentus`, including native
-component notices. SQLite database work is performed by a dedicated worker.
+SQLite JDBC is used only at compile/test time (`org.xerial:sqlite-jdbc:3.53.4.0`, Apache-2.0)
+and is not bundled into the plugin JAR; Paper and Folia supply `org.sqlite.JDBC` on the server
+runtime classpath. SQLite database work is performed by a dedicated worker.
 
 Dependencies are obtained from the upstream Maven releases and snapshots repositories,
 respectively. Consumers do not need to install either library as a separate server plugin.

@@ -3,10 +3,12 @@ package com.huidu.farmersdelight.statistics;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.Driver;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Properties;
 import java.util.UUID;
 
 /** Accessed by one worker; all batch changes and their receipt commit together. */
@@ -19,8 +21,22 @@ public final class SqliteStatisticStore implements AutoCloseable {
     private Connection connection() throws Exception {
         if (connection != null && !connection.isClosed()) return connection;
         Files.createDirectories(file.toAbsolutePath().getParent());
-        Class.forName("org.sqlite.JDBC");
-        connection = DriverManager.getConnection("jdbc:sqlite:" + file.toAbsolutePath());
+        Class<?> driverClass;
+        try {
+            driverClass = Class.forName("org.sqlite.JDBC");
+        } catch (ClassNotFoundException missing) {
+            throw new IllegalStateException("SQLite JDBC driver (org.sqlite.JDBC) is not provided by the server runtime", missing);
+        }
+        String url = "jdbc:sqlite:" + file.toAbsolutePath();
+        try {
+            connection = DriverManager.getConnection(url);
+        } catch (SQLException driverLookupFailed) {
+            // Isolated plugin classloaders can see the server's org.sqlite.JDBC while DriverManager rejects it.
+            Driver driver = (Driver) driverClass.getDeclaredConstructor().newInstance();
+            Connection direct = driver.connect(url, new Properties());
+            if (direct == null) throw driverLookupFailed;
+            connection = direct;
+        }
         try (var sql = connection.createStatement()) {
             sql.execute("PRAGMA journal_mode=WAL");
             sql.execute("PRAGMA busy_timeout=1000");

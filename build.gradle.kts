@@ -1,3 +1,7 @@
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.TreeMap
 import java.util.zip.ZipFile
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 
@@ -116,7 +120,9 @@ dependencies {
     // bStats metrics (Maven Central). Relocated for the same reason, which is also what bStats itself
     // requires of every plugin that bundles it.
     implementation("org.bstats:bstats-bukkit:3.2.1")
-    implementation("org.xerial:sqlite-jdbc:3.53.4.0") { isTransitive = false }
+    // Paper and Folia ship org.xerial:sqlite-jdbc in the server runtime classpath.
+    compileOnly("org.xerial:sqlite-jdbc:3.53.4.0") { isTransitive = false }
+    testImplementation("org.xerial:sqlite-jdbc:3.53.4.0") { isTransitive = false }
     implementation("net.momirealms:sparrow-yaml:1.0.22")
     implementation("net.momirealms:sparrow-ui:beta.38") { isTransitive = false }
     // UltimateAdvancementAPI: separate server plugin; vendored only for offline compile against its API.
@@ -208,7 +214,45 @@ tasks.test {
     }
 }
 
+val generateBundledContentHashes = tasks.register("generateBundledContentHashes") {
+    group = "build"
+    description = "Precomputes SHA-256 hashes for craftengine/ assets so the plugin JAR does not need to bundle them."
+    val sourceDir = layout.projectDirectory.dir("src/main/resources/craftengine")
+    val outputDir = layout.buildDirectory.dir("generated/resources/bundledContent")
+    inputs.dir(sourceDir).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.dir(outputDir)
+    doLast {
+        val root = sourceDir.asFile.toPath()
+        val hashes = TreeMap<String, String>()
+        if (Files.isDirectory(root)) {
+            Files.walk(root).use { stream ->
+                stream.filter { Files.isRegularFile(it) }.forEach { path ->
+                    val rel = "craftengine/" + root.relativize(path).toString().replace('\\', '/')
+                    val digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path))
+                    hashes[rel] = HexFormat.of().formatHex(digest)
+                }
+            }
+        }
+        val target = outputDir.get().file("content/bundled-current.json").asFile
+        target.parentFile.mkdirs()
+        val body = buildString {
+            append("{\n")
+            val entries = hashes.entries.toList()
+            entries.forEachIndexed { index, (key, value) ->
+                val escapedKey = key.replace("\\", "\\\\").replace("\"", "\\\"")
+                append("  \"").append(escapedKey).append("\": \"").append(value).append("\"")
+                if (index + 1 < entries.size) append(",")
+                append("\n")
+            }
+            append("}\n")
+        }
+        target.writeText(body, Charsets.UTF_8)
+    }
+}
+
 tasks.processResources {
+    dependsOn(generateBundledContentHashes)
+    from(generateBundledContentHashes)
     filteringCharset = "UTF-8"
     val pluginVersion = project.version.toString()
     inputs.property("pluginVersion", pluginVersion)
@@ -266,6 +310,8 @@ tasks.shadowJar {
     if (!debugToolsBuild.get()) {
         exclude("com/huidu/farmersdelight/debug/**")
     }
+    // Content packs ship in the standalone -content-pack.zip; ownership uses content/bundled-current.json.
+    exclude("craftengine/**")
     manifest {
         attributes(
             "Implementation-Title" to "Farmersdelight-Plugin-Pro",

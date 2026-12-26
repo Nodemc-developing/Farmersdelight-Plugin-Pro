@@ -42,8 +42,6 @@ public final class BundledContentManifest {
 
     /** Existing matching releases can be adopted; modified files retain operator ownership. */
     void adoptMatching(JavaPlugin plugin) throws Exception {
-        Path jar = Path.of(plugin.getClass().getProtectionDomain().getCodeSource().getLocation().toURI());
-        if (!Files.isRegularFile(jar)) return;
         Path root = plugin.getDataFolder().toPath().getParent().resolve("CraftEngine/resources").toAbsolutePath().normalize();
         Map<String, List<String>> history;
         try (InputStream input = plugin.getResource("content/bundled-history.json")) {
@@ -51,6 +49,20 @@ public final class BundledContentManifest {
                     java.nio.charset.StandardCharsets.UTF_8), new TypeToken<Map<String, List<String>>>() { }.getType());
             history = loaded == null ? Map.of() : loaded;
         }
+        Map<String, String> current = null;
+        try (InputStream input = plugin.getResource("content/bundled-current.json")) {
+            if (input != null) {
+                current = JSON.fromJson(new String(input.readAllBytes(),
+                        java.nio.charset.StandardCharsets.UTF_8), new TypeToken<Map<String, String>>() { }.getType());
+            }
+        }
+        if (current != null) {
+            adoptFromManifest(root, current, history);
+            save();
+            return;
+        }
+        Path jar = Path.of(plugin.getClass().getProtectionDomain().getCodeSource().getLocation().toURI());
+        if (!Files.isRegularFile(jar)) return;
         try (ZipFile zip = new ZipFile(jar.toFile())) {
             var entries = zip.entries();
             while (entries.hasMoreElements()) {
@@ -64,6 +76,28 @@ public final class BundledContentManifest {
             }
         }
         save();
+    }
+
+    void adoptFromManifest(Path root, Map<String, String> current, Map<String, List<String>> history) throws IOException {
+        Path normalizedRoot = root.toAbsolutePath().normalize();
+        Map<String, List<String>> safeHistory = history == null ? Map.of() : history;
+        for (var entry : current.entrySet()) {
+            String name = entry.getKey();
+            if (name == null || !name.startsWith("craftengine/")) continue;
+            Path target = normalizedRoot.resolve(name.substring("craftengine/".length())).normalize();
+            if (!target.startsWith(normalizedRoot) || !Files.isRegularFile(target)) continue;
+            List<String> historical = safeHistory.get(name);
+            adoptIfKnown(target, entry.getValue(), historical == null ? List.of() : historical);
+        }
+        for (var entry : safeHistory.entrySet()) {
+            String name = entry.getKey();
+            if (name == null || !name.startsWith("craftengine/") || current.containsKey(name)) continue;
+            List<String> historical = entry.getValue();
+            if (historical == null || historical.isEmpty()) continue;
+            Path target = normalizedRoot.resolve(name.substring("craftengine/".length())).normalize();
+            if (!target.startsWith(normalizedRoot) || !Files.isRegularFile(target)) continue;
+            adoptIfKnown(target, null, historical);
+        }
     }
 
     synchronized void adoptIfKnown(Path target, String currentHash, List<String> historicalHashes) throws IOException {
