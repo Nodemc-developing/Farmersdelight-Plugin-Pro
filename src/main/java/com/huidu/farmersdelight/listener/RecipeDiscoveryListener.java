@@ -3,7 +3,7 @@ package com.huidu.farmersdelight.listener;
 import com.huidu.farmersdelight.FarmersDelightPlugin;
 import com.huidu.farmersdelight.api.event.FarmersDelightProduceEvent;
 import com.huidu.farmersdelight.recipe.RecipeDiscoveryManager;
-import com.huidu.farmersdelight.util.ItemUtils;
+import io.papermc.paper.event.player.PlayerInventorySlotChangeEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -24,35 +24,16 @@ public class RecipeDiscoveryListener implements Listener {
         this.plugin = plugin;
     }
 
-    // Unlocks live in memory only while their owner is online. Reading them in on join keeps the first
-    // book open and the first pickup off the disk; dropping them on quit is what stops the table growing
-    // with every player who has ever joined.
-
     @EventHandler(priority = EventPriority.MONITOR)
     public void onJoin(PlayerJoinEvent event) {
         RecipeDiscoveryManager manager = plugin.getRecipeDiscoveryManager();
-        if (manager == null || !manager.isEnabled()) {
-            return;
-        }
-        // Async because reading one player's unlocks means parsing the whole shared file, which grows with
-        // every player the server has ever had. A book opened before this lands reads them in on the spot
-        // instead; the warm-up is what keeps that from being the normal case.
-        UUID playerId = event.getPlayer().getUniqueId();
-        long version = manager.markJoin(playerId);
-        plugin.scheduler().tryRunAsync(() -> manager.ensureLoaded(playerId, version));
+        if (manager != null) manager.join(event.getPlayer().getUniqueId());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
         RecipeDiscoveryManager manager = plugin.getRecipeDiscoveryManager();
-        if (manager == null) {
-            return;
-        }
-        // Capture and evict on quit; the independent pending snapshot is flushed by a bounded worker.
-        // A reconnect can read that snapshot even if the disk write has not succeeded yet.
-        UUID playerId = event.getPlayer().getUniqueId();
-        long version = manager.markQuit(playerId);
-        if (version != 0) manager.evict(playerId, version);
+        if (manager != null) manager.quit(event.getPlayer().getUniqueId());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -67,9 +48,15 @@ public class RecipeDiscoveryListener implements Listener {
             return;
         }
         ItemStack stack = event.getItem().getItemStack();
-        String itemId = ItemUtils.resolveItemId(stack);
-        if (itemId != null) {
-            manager.onObtain(player, itemId);
+        manager.onObtain(player, stack);
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onInventorySlotChange(PlayerInventorySlotChangeEvent event) {
+        // CraftEngine suppresses vanilla criteria for custom stacks. Recipe discovery uses their custom IDs.
+        RecipeDiscoveryManager manager = plugin.getRecipeDiscoveryManager();
+        if (manager != null && manager.isEnabled() && manager.isUnlockOnObtain()) {
+            manager.onInventoryChange(event.getPlayer(), event.getNewItemStack());
         }
     }
 
@@ -92,17 +79,9 @@ public class RecipeDiscoveryListener implements Listener {
         if (result == null) {
             return;
         }
-        // A station may fire this event while holding its own per-block lock (BrewinAndChewin's keg pours
-        // inside its per-keg monitor). Doing the unlock inline would run this handler, the discovery event it
-        // fires and every third-party listener of that event under a foreign plugin's lock. Only the cheap
-        // gates above run on the firing thread; the rest is handed to the player's own scheduler, which lands
-        // on the player's region thread with no foreign lock held and is Folia-safe. The result stack is
-        // already a private clone handed out by the event, so it is safe to read later.
-        player.getScheduler().run(plugin, task -> {
-            String itemId = ItemUtils.resolveItemId(result);
-            if (itemId != null) {
-                manager.onObtain(player, itemId);
-            }
-        }, null);
+        // A station may fire this event while holding its own per-block lock (BrewinAndChewin's keg pours inside
+        // its per-keg monitor). Only the cheap gates above run on the firing thread; the rest is handed to the
+        // player's own scheduler so no foreign lock is held and third-party listeners stay off it.
+        player.getScheduler().run(plugin, task -> manager.onObtain(player, result), null);
     }
 }

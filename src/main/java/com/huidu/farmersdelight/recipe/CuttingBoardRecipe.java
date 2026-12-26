@@ -7,7 +7,18 @@ import java.util.List;
 import java.util.Set;
 
 public record CuttingBoardRecipe(String id, RecipeIngredient input, ItemStack inputDisplay, List<ToolRequirement> tools,
+                                 List<ResultEntry> results, String sound, int priority, Float soundVolume, Float soundPitch,
+                                 List<String> discoveryTags) {
+    public CuttingBoardRecipe {
+        discoveryTags = List.copyOf(discoveryTags);
+    }
+
+    public CuttingBoardRecipe(String id, RecipeIngredient input, ItemStack inputDisplay, List<ToolRequirement> tools,
                                  List<ResultEntry> results, String sound, int priority, Float soundVolume, Float soundPitch) {
+        this(id, input, inputDisplay, tools, results, sound, priority,
+                soundVolume, soundPitch, List.of());
+    }
+
     public CuttingBoardRecipe(String id, RecipeIngredient input, ItemStack inputDisplay, List<ToolRequirement> tools,
                               List<ResultEntry> results, String sound, int priority) {
         this(id, input, inputDisplay, tools, results, sound, priority, null, null);

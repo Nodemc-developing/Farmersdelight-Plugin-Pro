@@ -14,7 +14,7 @@ import java.nio.file.Path;
 
 /**
  * Farmersdelight-Plugin-Pro's own view of the CraftEngine pack sections it claims: the cooking-pot, cutting-board,
- * special-recipe and addon-advancement sections named by {@link PackSection}.
+ * special-recipe, trade and addon-advancement sections named by {@link PackSection}.
  *
  * <p>Claiming and bridging live in {@link AddonPackSections} (the api class addons use for their own
  * sections); this class only maps this plugin's fixed section set onto it and reports the outcome with this

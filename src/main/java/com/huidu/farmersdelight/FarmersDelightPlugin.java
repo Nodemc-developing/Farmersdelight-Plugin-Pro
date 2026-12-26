@@ -76,6 +76,7 @@ import com.huidu.farmersdelight.visual.ItemDisplayManager;
 import com.huidu.farmersdelight.api.event.ProfessionCookingExperienceEvent;
 import com.huidu.farmersdelight.api.visual.DisplayGroup;
 import com.huidu.farmersdelight.listener.worlddata.WorldDataConfig;
+import com.huidu.farmersdelight.listener.worlddata.AddonVillagerTradesPackLoader;
 import com.huidu.farmersdelight.pack.PackSection;
 import com.huidu.farmersdelight.gui.editor.RecipeEditorListener;
 import com.huidu.farmersdelight.gui.editor.RecipeEditorView;
@@ -277,6 +278,8 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         if (incremental) cuttingBoardRecipeManager.loadRecipesIncrementally();
         else cuttingBoardRecipeManager.loadRecipes();
         long boardNanos = System.nanoTime() - boardStart;
+        com.huidu.farmersdelight.recipe.RuntimeSnapshotPublication.afterCommit(
+                AddonVillagerTradesPackLoader.class, () -> AddonVillagerTradesPackLoader.reload(this));
         if (fluidRecipeManager != null) {
             fluidRecipeManager.reload();
             if (fluidRecipeListener != null) com.huidu.farmersdelight.recipe.RuntimeSnapshotPublication.afterCommit(
@@ -513,9 +516,8 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         // off the Folia global region thread.
         scheduler().runRepeating(() -> {
             RecipeDiscoveryManager manager = recipeDiscoveryManager;
-            // Skip the async hop entirely while the feature is off: there is nothing to flush, and the
-            // flag can be turned on by a reload, so the task stays registered rather than being cancelled.
-            if (manager != null && manager.isEnabled()) {
+            // Offline commands can change progress even while automatic discovery is disabled.
+            if (manager != null) {
                 manager.requestSave();
             }
         }, 6000L, 6000L);
@@ -600,6 +602,7 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         unregisterPlaceholders = null;
         if (unregister != null) unregister.run();
         com.huidu.farmersdelight.util.compat.KaleidoscopeCompat.shutdown();
+        AddonVillagerTradesPackLoader.clear();
         com.huidu.farmersdelight.recipe.FoodGroupStore.clear();
         boolean folia = scheduler != null && scheduler.isFolia();
 

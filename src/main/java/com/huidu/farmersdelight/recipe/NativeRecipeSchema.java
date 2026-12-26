@@ -13,7 +13,8 @@ import java.util.Set;
 public final class NativeRecipeSchema {
     public static final String ROOT = "farmersdelight_recipes";
     public static final String EDITOR_ROOT = ROOT + "#fd_pro";
-    private static final Set<String> COMMON = Set.of("station", "group", "category", "priority", "input", "output", "process", "matching", "fluid", "operation");
+    private static final Set<String> COMMON = Set.of("station", "group", "category", "priority", "discover-on-tags", "discovery_tags", "discovery-tags",
+            "input", "output", "process", "matching", "fluid", "operation");
     private NativeRecipeSchema() { }
 
     public static boolean isNative(ConfigurationSection section) { return section != null && section.isSet("station"); }
@@ -171,7 +172,7 @@ public final class NativeRecipeSchema {
     private static Map<String, Object> formattedBase(Map<String, Object> source, String station) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("station", station);
-        for (String key : List.of("group", "category", "priority")) move(result, key, source, key);
+        for (String key : List.of("group", "category", "priority", "discover-on-tags", "discovery_tags", "discovery-tags")) move(result, key, source, key);
         source.forEach((key, value) -> { if (key.startsWith("x-") || key.equals("extensions")) result.put(key, value); });
         return result;
     }

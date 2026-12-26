@@ -243,6 +243,7 @@ console:
     unavailable: "流体配方已保留，等待可用的 FluidCore：{error}"
   prefix: "[Farmersdelight-Plugin-Pro]"
   recipe-discovery:
+    driver_missing: "服务端 SQLite 驱动不可用，已停用配方解锁（{error}）。"
     save_failed: "保存配方解锁数据失败：{error}"
   i18n:
     loaded: "已加载 {count} 个语言文件，当前使用：{locale}"
@@ -378,6 +379,8 @@ console:
     bstats_failed: "启动 bStats 统计失败：{error}"
     recipe_save_failed: "保存配方文件 {file} 失败：{error}"
     recipe_bundled_save_failed: "保存内置配方文件 {file} 失败：{error}"
+    kaleidoscope_sync_failed: "森罗物语联动无法读取对方插件的注册表：{error}"
+    kaleidoscope_stockpot_failed: "森罗物语高汤锅联动无法使用对方配方事件：{error}"
     recipe_load_failed: "以 UTF-8 YAML 加载配方文件 {file} 失败；已跳过。{error}"
     recipe_unreadable: "该文件当前无法解析，为避免覆盖内容已放弃本次写入"
     recipe_issues_header: "在文件“{file}”中发现 {count} 个配方问题："
@@ -553,6 +556,7 @@ command:
   reload_report_issues: "{prefix}<red>⚠ 发现</red><bold><red>{issues}</red></bold><red> 个问题，详见控制台。</red>"
   runtime_management_refused: "<yellow>[{plugin}]</yellow> <red>本插件不支持在运行时卸载或重载。请执行 /stop 停服后重新启动服务器以应用改动。"
   recipe_discovery_usage: "<yellow>/fd recipe discovery unlock|lock <类型> <配方id|all> [玩家]</yellow> <gray>|</gray> <yellow>/fd recipe discovery unlock|lock all [玩家]</yellow> <gray>|</gray> <yellow>/fd recipe discovery list [类型] [玩家]</yellow> <gray>|</gray> <yellow>/fd recipe discovery status [玩家]</yellow>"
+  recipe_discovery_storage_unavailable: "{prefix}<#FF7777>无法读取解锁记录，请稍后重试。"
   recipe_discovery_unavailable: "<red>配方解锁功能当前不可用。"
   recipe_discovery_feature_off: "<gold>⚠ </gold><gray>配置中未启用配方解锁——数据仍会写入，但在启用之前所有配方都显示为已解锁。</gray>"
   recipe_discovery_unlocked: "<dark_gray>» </dark_gray><gradient:gold:yellow><b>Farmersdelight-Plugin-Pro</b></gradient> <gray>•</gray> <white>已为 <white>{player}</white> <gray>解锁</gray> <yellow>{type}</yellow> <gray>的</gray> <white>{count}</white> <gray>个配方</gray></white>"

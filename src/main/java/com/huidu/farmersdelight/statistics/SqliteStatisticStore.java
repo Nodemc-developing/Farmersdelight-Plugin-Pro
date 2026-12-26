@@ -4,11 +4,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.Driver;
-import java.sql.DriverManager;
+import com.huidu.farmersdelight.util.ServerSqlite;
 import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Properties;
 import java.util.UUID;
 
 /** Accessed by one worker; all batch changes and their receipt commit together. */
@@ -27,25 +26,11 @@ public final class SqliteStatisticStore implements AutoCloseable {
     }
 
     Class<? extends Driver> driverClass() throws ClassNotFoundException {
-        return Class.forName("org.sqlite.JDBC", true, driverLoader).asSubclass(Driver.class);
+        return ServerSqlite.driverClass(driverLoader);
     }
 
-    static Connection open(String url, Class<? extends Driver> type) throws Exception {
-        Driver driver;
-        try {
-            driver = DriverManager.getDriver(url);
-        } catch (SQLException unavailable) {
-            // A visible driver need not be registered with the caller's DriverManager.
-            try {
-                driver = type.getDeclaredConstructor().newInstance();
-            } catch (ReflectiveOperationException failure) {
-                failure.addSuppressed(unavailable);
-                throw failure;
-            }
-        }
-        Connection result = driver.connect(url, new Properties());
-        if (result == null) throw new SQLException("SQLite driver rejected the database URL");
-        return result;
+    static Connection open(String url, Class<? extends Driver> type) throws SQLException {
+        return ServerSqlite.open(url, type);
     }
 
     private Connection connection() throws Exception {

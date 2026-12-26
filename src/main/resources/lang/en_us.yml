@@ -243,6 +243,7 @@ console:
     unavailable: "Fluid recipes are retained until FluidCore is available: {error}"
   prefix: "[Farmersdelight-Plugin-Pro]"
   recipe-discovery:
+    driver_missing: "Recipe discovery disabled. Server SQLite driver unavailable ({error})."
     save_failed: "Failed to save recipe discovery data: {error}"
   i18n:
     loaded: "Loaded {count} language files, using: {locale}"
@@ -378,6 +379,8 @@ console:
     bstats_failed: "Failed to start bStats metrics: {error}"
     recipe_save_failed: "Failed to save recipe file {file}: {error}"
     recipe_bundled_save_failed: "Failed to save bundled recipe file {file}: {error}"
+    kaleidoscope_sync_failed: "Kaleidoscope Cookery integration could not read the other plugin registries: {error}"
+    kaleidoscope_stockpot_failed: "Kaleidoscope Cookery stockpot bridge could not use its recipe event: {error}"
     recipe_load_failed: "Failed to load recipe file {file} as UTF-8 YAML; skipping it. {error}"
     recipe_unreadable: "the file does not parse right now, so this write was abandoned to keep its content"
     recipe_issues_header: "Found {count} recipe issue(s) in file \"{file}\":"
@@ -553,6 +556,7 @@ command:
   reload_report_issues: "{prefix}<red>⚠ Found </red><bold><red>{issues}</red></bold><red> issue(s) - see the console for details.</red>"
   runtime_management_refused: "<yellow>[{plugin}]</yellow> <red>This plugin does not support runtime management. /stop and restart the server to apply changes."
   recipe_discovery_usage: "<yellow>/fd recipe discovery unlock|lock <type> <recipeId|all> [player]</yellow> <gray>|</gray> <yellow>/fd recipe discovery unlock|lock all [player]</yellow> <gray>|</gray> <yellow>/fd recipe discovery list [type] [player]</yellow> <gray>|</gray> <yellow>/fd recipe discovery status [player]</yellow>"
+  recipe_discovery_storage_unavailable: "{prefix}<#FF7777>Could not load recipe progress. Try again later."
   recipe_discovery_unavailable: "<red>Recipe discovery is not available right now."
   recipe_discovery_feature_off: "<gold>⚠ </gold><gray>Recipe discovery is disabled in the config — the stored state is still updated, but every recipe reads as unlocked until you enable it.</gray>"
   recipe_discovery_unlocked: "<dark_gray>» </dark_gray><gradient:gold:yellow><b>Farmersdelight-Plugin-Pro</b></gradient> <gray>•</gray> <white>Unlocked <white>{count}</white> <gray>recipe(s) of</gray> <yellow>{type}</yellow> <gray>for</gray> <white>{player}</white></white>"

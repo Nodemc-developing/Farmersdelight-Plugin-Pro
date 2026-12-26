@@ -311,7 +311,8 @@ public class CuttingBoardRecipeManager {
         int priority = ConfigSectionReader.optionalInt(section, "priority", 0);
         Float volume = section.isSet("sound-volume") ? (float) ConfigSectionReader.optionalDouble(section, "sound-volume", 1.0) : null;
         Float pitch = section.isSet("sound-pitch") ? (float) ConfigSectionReader.optionalDouble(section, "sound-pitch", 1.0) : null;
-        return new CuttingBoardRecipe(id, input, inputDisplay, tools, results, sound, priority, volume, pitch);
+        return new CuttingBoardRecipe(id, input, inputDisplay, tools, results, sound, priority, volume, pitch,
+                RecipeDiscoveryManager.discoveryTags(section));
     }
 
     private String normalizeSound(String soundStr) {

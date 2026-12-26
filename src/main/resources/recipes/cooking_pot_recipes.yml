@@ -274,6 +274,7 @@ farmersdelight_recipes:
       experience: 1.0
     category: meals
   tomato_sauce:
+    discover-on-tags: ["c:crops/tomato"]
     station: cooking_pot
     input:
       items:

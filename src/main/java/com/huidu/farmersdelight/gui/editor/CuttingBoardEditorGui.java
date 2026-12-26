@@ -53,6 +53,7 @@ public final class CuttingBoardEditorGui extends AbstractInventoryGui implements
     private final ItemStack[] resultItems;
     private final double[] resultChances;
     private int priority = 0;
+    private List<String> discoveryTags = List.of();
     private String sound = Constants.SOUND_CUTTING_BOARD_KNIFE;
     private Float soundVolume;
     private Float soundPitch;
@@ -105,6 +106,7 @@ public final class CuttingBoardEditorGui extends AbstractInventoryGui implements
                     .color(NamedTextColor.YELLOW));
         }
         this.priority = recipe.getPriority();
+        this.discoveryTags = recipe.discoveryTags();
         this.soundVolume = recipe.getSoundVolume();
         this.soundPitch = recipe.getSoundPitch();
         if (recipe.getSound() != null && !recipe.getSound().isBlank()) {
@@ -382,7 +384,7 @@ public final class CuttingBoardEditorGui extends AbstractInventoryGui implements
             toolList.add(new CuttingBoardRecipe.ToolRequirement(Key.of(Constants.TAG_KNIVES), true));
         }
 
-        CuttingBoardRecipe recipe = new CuttingBoardRecipe(recipeId, input, null, toolList, results, sound, priority, soundVolume, soundPitch);
+        CuttingBoardRecipe recipe = new CuttingBoardRecipe(recipeId, input, null, toolList, results, sound, priority, soundVolume, soundPitch, discoveryTags);
         saving = true;
         finishEdit(RecipeEditorView.store().saveCuttingBoardRecipeAsync(recipe), false);
     }

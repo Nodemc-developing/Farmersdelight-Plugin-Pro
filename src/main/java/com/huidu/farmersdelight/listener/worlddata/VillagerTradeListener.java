@@ -17,7 +17,6 @@ import org.bukkit.inventory.MerchantRecipe;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -103,7 +102,8 @@ public final class VillagerTradeListener implements Listener {
         }
         // Villager.Profession moved from an enum to a registry-backed type; going through Keyed keeps the id
         // lookup working on both shapes.
-        return ((Keyed) profession).getKey().getKey().toLowerCase(Locale.ROOT);
+        var key = ((Keyed) profession).getKey();
+        return key.getNamespace().equals("minecraft") ? key.getKey() : key.toString();
     }
 
     private static boolean isBuyingOffer(MerchantRecipe recipe) {
@@ -120,17 +120,32 @@ public final class VillagerTradeListener implements Listener {
             if (ingredients.isEmpty()) {
                 continue;
             }
-            String ingredientId = ItemUtils.resolveItemId(ingredients.getFirst());
+            StringBuilder ingredientKey = new StringBuilder();
+            boolean complete = true;
+            for (ItemStack ingredient : ingredients) {
+                String ingredientId = ItemUtils.resolveItemId(ingredient);
+                if (ingredientId == null) {
+                    complete = false;
+                    break;
+                }
+                if (!ingredientKey.isEmpty()) {
+                    ingredientKey.append('\u0001');
+                }
+                ingredientKey.append(ingredientId);
+            }
             String resultId = ItemUtils.resolveItemId(recipe.getResult());
-            if (ingredientId != null && resultId != null) {
-                keys.add(ingredientId + '\u0000' + resultId);
+            if (complete && resultId != null) {
+                keys.add(ingredientKey + "\u0000" + resultId);
             }
         }
         return keys;
     }
 
-    private static String tradeKey(TradeOffer offer) {
-        return offer.ingredient() + '\u0000' + offer.result();
+    static String tradeKey(TradeOffer offer) {
+        String ingredients = offer.hasAdditionalIngredient()
+                ? offer.ingredient() + '\u0001' + offer.additionalIngredient()
+                : offer.ingredient();
+        return ingredients + '\u0000' + offer.result();
     }
 
     private static MerchantRecipe buildRecipe(TradeOffer offer) {
@@ -139,11 +154,24 @@ public final class VillagerTradeListener implements Listener {
         if (result == null || ingredient == null) {
             return null;
         }
+        ItemStack additional = null;
+        if (offer.hasAdditionalIngredient()) {
+            additional = ItemUtils.createItem(offer.additionalIngredient());
+            if (additional == null) {
+                return null;
+            }
+            additional.setAmount(offer.additionalIngredientAmount());
+        }
         result.setAmount(offer.resultAmount());
         ingredient.setAmount(offer.ingredientAmount());
-        MerchantRecipe recipe = new MerchantRecipe(result, 0, offer.maxUses(), true, offer.villagerXp(),
-                offer.priceMultiplier());
+        MerchantRecipe recipe = new MerchantRecipe(result, 0, offer.maxUses(), offer.experienceReward(),
+                offer.villagerXp(), offer.priceMultiplier());
+        recipe.setDemand(offer.demand());
+        recipe.setIgnoreDiscounts(offer.ignoreDiscounts());
         recipe.addIngredient(ingredient);
+        if (additional != null) {
+            recipe.addIngredient(additional);
+        }
         return recipe;
     }
 }

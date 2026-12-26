@@ -35,7 +35,8 @@ public enum PackSection {
      * {@code advancement} and {@code advancements} for its own parser, whose implementation is an empty
      * stub, so a pack file using those keys would be read by nobody.
      */
-    ADVANCEMENTS("farmersdelight_advancements", "advancements");
+    ADVANCEMENTS("farmersdelight_advancements", "advancements"),
+    TRADES("farmersdelight_villager_trades", "farmersdelight_villager_trades");
 
     private static final Map<String, PackSection> BY_SECTION_ID = new HashMap<>();
 

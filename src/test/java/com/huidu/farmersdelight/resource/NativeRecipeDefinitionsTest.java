@@ -21,7 +21,8 @@ class NativeRecipeDefinitionsTest {
         var recipes = yaml.getConfigurationSection("farmersdelight_recipes");
         assertFalse(recipes.getConfigurationSection("dumplings").getConfigurationSection("input").contains("container"));
         assertFalse(recipes.getConfigurationSection("cabbage_rolls").getConfigurationSection("input").contains("container"));
-        assertFingerprint(yaml, "a3fff9843b95cb7e41ed3357579447960a40ce924ea48ac63c87a2b121e1a706");
+        assertEquals(List.of("c:crops/tomato"), recipes.getConfigurationSection("tomato_sauce").getStringList("discover-on-tags"));
+        assertFingerprint(yaml, "568e94dd36b878c5ad862df976c422e6630d99ce372fe5dde45e49c50187aa8c");
     }
 
     @Test void cuttingBoardDefinitionsRetainAllProbabilitiesToolsAndSounds() throws Exception {

@@ -301,6 +301,7 @@ public class CookingPotRecipeManager {
                 com.huidu.farmersdelight.gui.GuiCacheInvalidator::clearRecipeDisplayCaches);
         RuntimeSnapshotPublication.afterCommit(RecipeItemCodec.class, RecipeItemCodec::clearDecodeCache);
         RuntimeSnapshotPublication.afterCommit(this, () -> {
+            if (plugin != null) com.huidu.farmersdelight.util.compat.KaleidoscopeCompat.refreshStockpotFoods(plugin);
             if (plugin != null && plugin.getTickManager() != null) plugin.getTickManager().wakeAllNativePots();
         });
     }
@@ -493,7 +494,8 @@ public class CookingPotRecipeManager {
         String category = ConfigSectionReader.optionalString(section, "category", "misc");
         int priority = ConfigSectionReader.optionalInt(section, "priority", 0);
 
-        return new CookingPotRecipe(id, ingredients, container, needsContainer, result, experience, cookTime, category, priority, fuzzy);
+        return new CookingPotRecipe(id, ingredients, container, needsContainer, result, experience, cookTime, category, priority, fuzzy, null,
+                RecipeDiscoveryManager.discoveryTags(section));
     }
 
     static FuzzyRecipeSpec parseFuzzy(ConfigurationSection section) {
@@ -663,6 +665,24 @@ public class CookingPotRecipeManager {
         return map;
     }
 
+    /** Stockpot entries each represent one unit. Never consume surplus slots via the lenient pot pass. */
+    public CookingPotRecipe findMatchingRecipeByItemIds(List<String> itemIds) {
+        if (itemIds == null || itemIds.isEmpty()) return null;
+        try (var scope = RuntimeSnapshotPublication.readScope()) {
+            List<ItemStack> inputs = new ArrayList<>(itemIds.size());
+            for (String id : itemIds) {
+                ItemStack stack = ItemUtils.createItem(id);
+                if (stack == null || stack.isEmpty()) return null;
+                stack.setAmount(1);
+                inputs.add(stack);
+            }
+            Snapshot view = currentSnapshot();
+            var resolved = ResolvedRecipeInput.resolve(inputs, this::getItemKey);
+            CookingPotRecipe exact = matchPass(view.sortedRecipes(), null, resolved, true);
+            return exact != null ? exact : matchFuzzy(resolved, view.fuzzyIndex(), view.recipes());
+        }
+    }
+
     public CookingPotRecipe matchRecipe(List<ItemStack> inputItems, ItemStack container) {
         return matchRecipe(inputItems, container, null);
     }
@@ -792,7 +812,7 @@ public class CookingPotRecipeManager {
         CookingPotRecipe source = definitions.get(match.id());
         return new CookingPotRecipe(source.id(), source.ingredients(), source.container(), source.needsContainer(),
                 FuzzyDishFactory.create(source.result(), match), source.experience(), source.cookTime(), source.category(),
-                source.priority(), source.fuzzy(), counts);
+                source.priority(), source.fuzzy(), counts, source.discoveryTags());
     }
 
     private Map<String, Integer> fuzzyCounts(List<ItemStack> inputs) {

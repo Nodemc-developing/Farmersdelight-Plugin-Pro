@@ -26,6 +26,9 @@ recipes:
     locked-display: placeholder
     locked-icon: BARRIER
     unlock-on-obtain: true
+    # Apply inventory criteria where available. Recipes may also set discover-on-tags or discovery_tags.
+    use-upstream-triggers: true
+    sync-vanilla-book: false
 
 recipe-book:
   tag-cycle-interval-ticks: 80
@@ -530,6 +533,9 @@ compatibility:
     recipe-auto-fill: true
     item-tags: true
     food-groups: true
+    # Use FarmersDelight recipes only when the stockpot has no native match.
+    stockpot-recipes: true
+    stove-heat-source: true
     knife-tags:
     - kaleidoscopecookery:kitchen_knife
 

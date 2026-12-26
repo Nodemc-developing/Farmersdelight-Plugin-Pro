@@ -22,6 +22,21 @@ import java.util.HashMap;
 public final class ExternalVillagerTrades {
 
     private static final Map<String, TradeOffer> BY_ID = new ConcurrentHashMap<>();
+    // Runtime registrations take precedence, including a replacement made after a pack reload.
+    private static final Set<String> PACK_IDS = new java.util.HashSet<>();
+
+    static synchronized Set<String> replacePackTrades(Map<String, TradeOffer> incoming) {
+        PACK_IDS.forEach(BY_ID::remove);
+        PACK_IDS.clear();
+        Set<String> conflicts = new java.util.LinkedHashSet<>();
+        incoming.forEach((id, offer) -> {
+            if (BY_ID.putIfAbsent(id, offer) == null) PACK_IDS.add(id);
+            else conflicts.add(id);
+        });
+        rebuild();
+        return conflicts;
+    }
+
     private record Pool(String profession, int level) { }
     private static volatile Map<Pool, List<TradeOffer>> villagerPools = Map.of();
     private static volatile List<TradeOffer> wanderingPool = List.of();
@@ -33,6 +48,7 @@ public final class ExternalVillagerTrades {
         if (id == null || id.isBlank() || offer == null) {
             return false;
         }
+        PACK_IDS.remove(id);
         BY_ID.put(id, offer);
         rebuild();
         return true;
@@ -40,7 +56,10 @@ public final class ExternalVillagerTrades {
 
     public static synchronized boolean unregister(String id) {
         boolean removed = id != null && BY_ID.remove(id) != null;
-        if (removed) rebuild();
+        if (removed) {
+            PACK_IDS.remove(id);
+            rebuild();
+        }
         return removed;
     }
 
@@ -61,12 +80,16 @@ public final class ExternalVillagerTrades {
         if (professionPath == null) {
             return List.of();
         }
-        return villagerPools.getOrDefault(new Pool(professionPath, level), List.of());
+        return villagerPools.getOrDefault(new Pool(professionId(professionPath), level), List.of());
     }
 
     /** Registered wandering-trader offers (entries with a null profession). */
     public static List<TradeOffer> wanderingTrades() {
         return wanderingPool;
+    }
+
+    private static String professionId(String value) {
+        return value.startsWith("minecraft:") ? value.substring("minecraft:".length()) : value;
     }
 
     private static void rebuild() {
@@ -75,7 +98,7 @@ public final class ExternalVillagerTrades {
         BY_ID.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
             TradeOffer offer = entry.getValue();
             if (offer.profession() == null) wandering.add(offer);
-            else mutable.computeIfAbsent(new Pool(offer.profession(), offer.level()), ignored -> new ArrayList<>()).add(offer);
+            else mutable.computeIfAbsent(new Pool(professionId(offer.profession()), offer.level()), ignored -> new ArrayList<>()).add(offer);
         });
         Map<Pool, List<TradeOffer>> frozen = new HashMap<>();
         mutable.forEach((pool, offers) -> frozen.put(pool, List.copyOf(offers)));

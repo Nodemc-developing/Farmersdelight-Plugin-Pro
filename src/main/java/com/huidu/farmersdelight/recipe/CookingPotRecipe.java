@@ -7,7 +7,16 @@ import java.util.List;
 public record CookingPotRecipe(String id, List<RecipeIngredient> ingredients, ItemStack container,
                                boolean needsContainer, ItemStack result, float experience, int cookTime,
                                String category, int priority, FuzzyRecipeSpec fuzzy,
+                               java.util.Map<String, Integer> matchedInputs,
+                               List<String> discoveryTags) {
+    public CookingPotRecipe(String id, List<RecipeIngredient> ingredients, ItemStack container,
+                               boolean needsContainer, ItemStack result, float experience, int cookTime,
+                               String category, int priority, FuzzyRecipeSpec fuzzy,
                                java.util.Map<String, Integer> matchedInputs) {
+        this(id, ingredients, container, needsContainer, result, experience, cookTime, category, priority,
+                fuzzy, matchedInputs, List.of());
+    }
+
     /** Retains the constructor used by existing addons. */
     public CookingPotRecipe(String id, List<RecipeIngredient> ingredients, ItemStack container,
                             boolean needsContainer, ItemStack result, float experience, int cookTime,
@@ -22,6 +31,7 @@ public record CookingPotRecipe(String id, List<RecipeIngredient> ingredients, It
     }
 
     public CookingPotRecipe {
+        discoveryTags = List.copyOf(discoveryTags);
         if (matchedInputs != null) matchedInputs = java.util.Map.copyOf(matchedInputs);
         ingredients = ingredients == null ? List.of() : List.copyOf(ingredients);
         container = cloneOrNull(container);
@@ -73,4 +83,4 @@ public record CookingPotRecipe(String id, List<RecipeIngredient> ingredients, It
         return stack == null ? null : stack.clone();
     }
 }
-
+

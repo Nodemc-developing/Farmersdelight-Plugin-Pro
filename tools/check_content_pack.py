@@ -33,7 +33,8 @@ CE_RECIPE_TYPES = {"shaped", "shapeless", "smelting", "blasting", "smoking", "ca
                    "smithing_transform", "smithing_trim", "stonecutting"}
 CRAFTING_CATEGORIES = {"building", "redstone", "equipment", "misc"}
 COOKING_CATEGORIES = {"food", "blocks", "misc"}
-NATIVE_RECIPE_FIELDS = {"station", "operation", "input", "output", "fluid", "process", "group", "category"}
+DISCOVERY_TAG_FIELDS = {"discover-on-tags", "discovery_tags", "discovery-tags"}
+NATIVE_RECIPE_FIELDS = DISCOVERY_TAG_FIELDS | {"station", "operation", "input", "output", "fluid", "process", "group", "category"}
 EXTERNAL_TEMPLATES = {"default:loot_table/self", "default:loot_table/slab", "default:hardness/none",
                       "default:sound/grass", "default:sound/stem_crop", "default:loot_table/seed_crop",
                       "default:loot_table/crop", "default:block_state/slab", "default:block_state/fence"}
@@ -540,6 +541,13 @@ class Check:
                 if not isinstance(definition, dict):
                     self.error(source, "recipe must be a mapping")
                     continue
+                for field in DISCOVERY_TAG_FIELDS.intersection(definition):
+                    tags = definition[field]
+                    if not isinstance(tags, list) or any(
+                        not isinstance(tag, str) or not re.fullmatch(r"#?[a-z0-9_.-]+:[a-z0-9_./-]+", tag.strip())
+                        for tag in tags
+                    ):
+                        self.error(source, f"{field} must be a list of namespaced item tags")
                 unknown = set(definition) - NATIVE_RECIPE_FIELDS
                 if unknown:
                     self.error(source, f"unknown native recipe fields {sorted(unknown)}")

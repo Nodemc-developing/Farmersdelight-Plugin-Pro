@@ -67,6 +67,7 @@ public final class CookingPotEditorGui extends AbstractInventoryGui implements E
     private int cookTime = 200;
     private float experience = 0.0f;
     private int priority = 0;
+    private List<String> discoveryTags = List.of();
     private String category = "meals";
 
     private final ArrayDeque<Snapshot> undoStack = new ArrayDeque<>();
@@ -130,6 +131,7 @@ public final class CookingPotEditorGui extends AbstractInventoryGui implements E
         this.cookTime = recipe.getCookTime();
         this.experience = recipe.getExperience();
         this.priority = recipe.getPriority();
+        this.discoveryTags = recipe.discoveryTags();
         this.category = recipe.getCategory() == null || recipe.getCategory().isBlank() ? "meals" : recipe.getCategory();
     }
 
@@ -590,7 +592,7 @@ public final class CookingPotEditorGui extends AbstractInventoryGui implements E
 
         CookingPotRecipe recipe = new CookingPotRecipe(
                 recipeId, ingredientList, savedContainer, savedContainer != null, savedResult,
-                experience, cookTime, category, priority, spec);
+                experience, cookTime, category, priority, spec, null, discoveryTags);
 
         saving = true;
         finishEdit(RecipeEditorView.store().saveCookingPotRecipeAsync(recipe, customGroupId), false);
