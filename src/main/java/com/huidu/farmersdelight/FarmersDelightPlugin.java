@@ -11,6 +11,7 @@ import com.huidu.farmersdelight.api.buff.CustomBuffRegistry;
 import com.huidu.farmersdelight.api.enchant.FarmersDelightEnchantments;
 import com.huidu.farmersdelight.api.event.FarmersDelightReloadEvent;
 import com.huidu.farmersdelight.api.util.ShutdownBudget;
+import com.huidu.farmersdelight.api.util.ShutdownGate;
 import com.huidu.farmersdelight.block.behavior.BlockBehaviorConfigs;
 import com.huidu.farmersdelight.block.behavior.CookingPotBlockBehavior;
 import com.huidu.farmersdelight.block.behavior.CuttingBoardBlockBehavior;
@@ -190,9 +191,10 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
 
     // volatile: reassigned on reload and read by region threads.
     private volatile HeatSourceConfig heatSourceConfig;
-    private GuiConfig cookingPotGuiConfig;
-    private Map<String, GuiConfig> customCookingPotGuiConfigs = Map.of();
-    private YamlConfiguration guiConfig;
+    private Runnable unregisterPlaceholders;
+    private volatile GuiConfig cookingPotGuiConfig;
+    private volatile Map<String, GuiConfig> customCookingPotGuiConfigs = Map.of();
+    private volatile YamlConfiguration guiConfig;
     private volatile YamlConfiguration dropsConfig;
     private volatile StrawDropConfig strawDropConfig;
     private volatile PetFoodConfig petFoodConfig;
@@ -208,7 +210,7 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
     // dispose/rebuild cycle, so it is created once and kept for the plugin's whole life.
     private AddonAdvancementRegistry addonAdvancementRegistry;
     private RecipeDiscoveryManager recipeDiscoveryManager;
-    private boolean advancementsEnabled;
+    private volatile boolean advancementsEnabled;
     // Master switch for the whole buff system (config buff.enabled). Written by the reload path from the
     // command thread and read by region/tick threads (effect ticker, buff feeds, api entry points), so it
     // must be volatile. buff.display.enabled remains a separate, narrower switch that only silences the
@@ -379,6 +381,7 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         // re-send a short while later so the settled client receives the tree.
         if (reloading) {
             scheduler().runLater(() -> {
+                if (ShutdownGate.isClosing(this)) return;
                 if (advancementManager != null) {
                     advancementManager.forceResyncOnlinePlayers();
                 }
@@ -566,8 +569,8 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         // etc.) can read every CustomBuffRegistry entry per player. Soft-dep, no-op when absent.
         if (getServer().getPluginManager().getPlugin("PlaceholderAPI") != null) {
             try {
-                new PlaceholderApiHook(this).register();
-                I18n.logDetail("startup", "plugin.papi_bridge_registered");
+                unregisterPlaceholders = PlaceholderApiHook.registerFor(this);
+                if (unregisterPlaceholders != null) I18n.logDetail("startup", "plugin.papi_bridge_registered");
             } catch (Throwable t) {
                 I18n.logWarning("plugin.papi_bridge_failed", "error", t.getMessage());
             }
@@ -593,6 +596,9 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
     @Override
     public void onDisable() {
         enabled = false;
+        Runnable unregister = unregisterPlaceholders;
+        unregisterPlaceholders = null;
+        if (unregister != null) unregister.run();
         com.huidu.farmersdelight.util.compat.KaleidoscopeCompat.shutdown();
         com.huidu.farmersdelight.recipe.FoodGroupStore.clear();
         boolean folia = scheduler != null && scheduler.isFolia();
@@ -689,7 +695,7 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
             RecipeBookListener.reset();
             com.huidu.farmersdelight.gui.recipebook.RecipeBookGui.closeAllOpenWindows();
         });
-        runBudgetedDisableStep("plugin.disable_step_save_block_data", this::saveAllBlockData);
+        saveAllBlockData();
 
         runDisableStep("plugin.disable_step_clear_placement_cache", this::cleanupPlacementCache);
         runDisableStep("plugin.disable_step_clear_interaction_debounce_cache", this::cleanupInteractionDebouncer);
@@ -855,17 +861,15 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
     }
 
     private void saveAllBlockData() {
-        if (scheduler != null && scheduler.isFolia()) {
-            CookingPotBlockBehavior.markAllBlockEntitiesDirty();
-            CuttingBoardBlockBehavior.markAllBlockEntitiesDirty();
-        } else {
-            CookingPotBlockBehavior.saveAllData();
-            CuttingBoardBlockBehavior.saveAllData();
-        }
-        SkilletBlockBehavior.saveAllData();
-        StoveCookingBlockBehavior.saveAllData();
-
-        flushCraftEngineWorldData();
+        boolean folia = scheduler != null && scheduler.isFolia();
+        String step = "plugin.disable_step_save_block_data";
+        runDisableStep(step, folia ? CookingPotBlockBehavior::markAllBlockEntitiesDirty
+                : CookingPotBlockBehavior::saveAllData);
+        runDisableStep(step, folia ? CuttingBoardBlockBehavior::markAllBlockEntitiesDirty
+                : CuttingBoardBlockBehavior::saveAllData);
+        runDisableStep(step, SkilletBlockBehavior::saveAllData);
+        runDisableStep(step, StoveCookingBlockBehavior::saveAllData);
+        runDisableStep(step, this::flushCraftEngineWorldData);
     }
 
     private void flushCraftEngineWorldData() {
@@ -918,16 +922,16 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         }
 
         for (BlockPosKey posKey : CookingPotBlockBehavior.getAllBlockEntities(world).keySet()) {
-            CookingPotBlockBehavior.saveBlockEntityData(world, posKey);
+            runDisableStep("plugin.disable_step_save_block_data", () -> CookingPotBlockBehavior.saveBlockEntityData(world, posKey));
         }
         for (BlockPosKey posKey : CuttingBoardBlockBehavior.getAllBlockEntities(world).keySet()) {
-            CuttingBoardBlockBehavior.saveBlockEntityData(world, posKey);
+            runDisableStep("plugin.disable_step_save_block_data", () -> CuttingBoardBlockBehavior.saveBlockEntityData(world, posKey));
         }
         if (skilletManager != null) {
-            skilletManager.saveWorldData(world);
+            runDisableStep("plugin.disable_step_save_block_data", () -> skilletManager.saveWorldData(world));
         }
         if (stoveManager != null) {
-            stoveManager.saveWorldData(world);
+            runDisableStep("plugin.disable_step_save_block_data", () -> stoveManager.saveWorldData(world));
         }
     }
 
@@ -957,6 +961,7 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
 
     @EventHandler
     public void onCraftEngineReload(CraftEngineReloadEvent event) {
+        if (ShutdownGate.isClosing(this)) return;
         if (craftEngineReadinessCoordinator != null) {
             craftEngineReadinessCoordinator.queueReloadProcessing();
         }
@@ -1066,7 +1071,7 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
                 scheduler().run(() -> {
                     FileConfiguration previousMain = preparedMainConfig;
                     try {
-                        if (!isEnabled() || generation != configurationGeneration.get()) {
+                        if (ShutdownGate.isClosing(this) || generation != configurationGeneration.get()) {
                             throw new IllegalStateException("Reload preparation superseded by a newer configuration");
                         }
                         if (prepared != null) {
@@ -1115,7 +1120,64 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         return result;
     }
 
+    private ConfigRollback capturePublishedConfig() {
+        ConfigRollback rollback = new ConfigRollback();
+        var oldPreparedMainConfig = preparedMainConfig;
+        rollback.capture(() -> preparedMainConfig = oldPreparedMainConfig);
+        var oldDropsConfig = dropsConfig;
+        rollback.capture(() -> dropsConfig = oldDropsConfig);
+        var oldAdvancementsEnabled = advancementsEnabled;
+        rollback.capture(() -> advancementsEnabled = oldAdvancementsEnabled);
+        var oldBuffSystemEnabled = buffSystemEnabled;
+        rollback.capture(() -> {
+            buffSystemEnabled = oldBuffSystemEnabled;
+            CustomBuffRegistry.setSystemEnabled(oldBuffSystemEnabled);
+        });
+        var oldEnchantmentSettings = enchantmentSettings;
+        rollback.capture(() -> enchantmentSettings = oldEnchantmentSettings);
+        var oldBackstabEnchantmentEnabled = backstabEnchantmentEnabled;
+        rollback.capture(() -> backstabEnchantmentEnabled = oldBackstabEnchantmentEnabled);
+        var oldDebugSettings = debugSettings;
+        rollback.capture(() -> debugSettings = oldDebugSettings);
+        var oldKnifeSettings = knifeSettings;
+        rollback.capture(() -> knifeSettings = oldKnifeSettings);
+        var oldHeatSourceConfig = heatSourceConfig;
+        rollback.capture(() -> heatSourceConfig = oldHeatSourceConfig);
+        var oldCuttingBoardSounds = cuttingBoardSounds;
+        rollback.capture(() -> cuttingBoardSounds = oldCuttingBoardSounds);
+        var oldGuiConfig = guiConfig;
+        rollback.capture(() -> {
+            guiConfig = oldGuiConfig;
+            if (oldGuiConfig != null) RecipeEditorView.reloadGui(oldGuiConfig);
+        });
+        var oldCookingPotGuiConfig = cookingPotGuiConfig;
+        rollback.capture(() -> cookingPotGuiConfig = oldCookingPotGuiConfig);
+        var oldCustomCookingPotGuiConfigs = customCookingPotGuiConfigs;
+        rollback.capture(() -> customCookingPotGuiConfigs = oldCustomCookingPotGuiConfigs);
+        var oldStrawDropConfig = strawDropConfig;
+        rollback.capture(() -> strawDropConfig = oldStrawDropConfig);
+        var oldPetFoodConfig = petFoodConfig;
+        rollback.capture(() -> petFoodConfig = oldPetFoodConfig);
+        var oldContainerReturnConfig = containerReturnConfig;
+        rollback.capture(() -> containerReturnConfig = oldContainerReturnConfig);
+        var oldCuttingBoardDisplayConfig = cuttingBoardDisplayConfig;
+        rollback.capture(() -> cuttingBoardDisplayConfig = oldCuttingBoardDisplayConfig);
+        var oldSkilletDisplayConfig = skilletDisplayConfig;
+        rollback.capture(() -> skilletDisplayConfig = oldSkilletDisplayConfig);
+        var oldStoveDisplayConfig = stoveDisplayConfig;
+        rollback.capture(() -> stoveDisplayConfig = oldStoveDisplayConfig);
+        var oldStationSettings = stationSettings;
+        rollback.capture(() -> stationSettings = oldStationSettings);
+        var oldCookingPotExperienceRewardConfig = cookingPotExperienceRewardConfig;
+        rollback.capture(() -> cookingPotExperienceRewardConfig = oldCookingPotExperienceRewardConfig);
+        return rollback;
+    }
+
     private void reloadCommon(boolean reloadLanguages) {
+        capturePublishedConfig().run(() -> applyReload(reloadLanguages));
+    }
+
+    private void applyReload(boolean reloadLanguages) {
         long reloadStart = System.nanoTime();
         // One parse per user file for this whole pass: validation and the load pass read the same four files,
         // and a reload could not see two different contents anyway. Cleared at the start of every reload.
@@ -1215,13 +1277,15 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         } finally {
             configBootstrap.endReload();
         }
+        if (reloadLanguages) {
+            RecipeFileLoader.resetReportedIssues();
+            reloadRecipesWhenReady("plugin.reloading_recipes");
+        }
     }
 
     public void reloadAll() {
         configurationGeneration.incrementAndGet();
         reloadCommon(true);
-        RecipeFileLoader.resetReportedIssues();
-        reloadRecipesWhenReady("plugin.reloading_recipes");
         com.huidu.farmersdelight.recipe.RuntimeSnapshotPublication.afterCommit(ReloadTarget.ALL, () -> {
             notifyAddonsOfReload("reloadAll");
             I18n.logInfo("plugin.configuration_reloaded");
@@ -1244,6 +1308,10 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
     }
 
     private void publishGuiConfig(YamlConfiguration candidate) {
+        capturePublishedConfig().run(() -> applyGuiConfig(candidate));
+    }
+
+    private synchronized void applyGuiConfig(YamlConfiguration candidate) {
         ConfigurationSection section = candidate.getConfigurationSection("cooking-pot-gui");
         GuiConfig cooking = section != null ? GuiConfig.fromConfig(section) : GuiConfig.createDefault();
         Map<String, GuiConfig> custom = loadCustomCookingPotGuiConfigs(candidate);
@@ -1286,6 +1354,7 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
             return;
         }
         scheduler.runLater(() -> {
+            if (ShutdownGate.isClosing(this)) return;
             long addonStart = System.nanoTime();
             fireReloadEvent(reason);
             long addonNanos = System.nanoTime() - addonStart;
@@ -1460,7 +1529,7 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         debugSettings = settings;
     }
 
-    private void loadConfigs() {
+    private synchronized void loadConfigs() {
         com.huidu.farmersdelight.effect.EffectManager.configure(getConfig());
         YamlConfiguration worldDataConfig = configFiles.loadWorldData();
         YamlConfiguration loadedDropsConfig = configFiles.loadDrops();
@@ -1551,9 +1620,10 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
 
         stationSettings = StationSettings.load(this, newSkilletDisplayConfig, newStoveDisplayConfig);
 
-        cookingPotExperienceRewardConfig = new CookingPotExperienceRewardConfig();
-        cookingPotExperienceRewardConfig.loadFromConfig(
+        var rewards = new CookingPotExperienceRewardConfig();
+        rewards.loadFromConfig(
                 getFirstConfigSection("experience-reward", "cooking-pot.experience-reward"));
+        cookingPotExperienceRewardConfig = rewards;
         WorldDataConfig.reload(this, worldDataConfig);
         // Load the c: common-tag mapping before recipes load; it feeds recipe tag matching/indexing.
         refreshConfiguredServices();
@@ -1715,7 +1785,7 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         return hook;
     }
 
-    private CookingPotExperienceRewardConfig getCookingPotExperienceRewardConfig() {
+    private synchronized CookingPotExperienceRewardConfig getCookingPotExperienceRewardConfig() {
         if (cookingPotExperienceRewardConfig == null) {
             cookingPotExperienceRewardConfig = new CookingPotExperienceRewardConfig();
         }
@@ -1834,7 +1904,7 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         return knifeDropHandler;
     }
 
-    public ConfigurationSection getDropsConfig() {
+    public synchronized ConfigurationSection getDropsConfig() {
         YamlConfiguration current = dropsConfig;
         return current == null ? null : current;
     }
@@ -1901,21 +1971,21 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         return cuttingBoardSounds;
     }
 
-    public HeatSourceConfig getHeatSourceConfig() {
+    public synchronized HeatSourceConfig getHeatSourceConfig() {
         if (heatSourceConfig == null) {
             heatSourceConfig = new HeatSourceConfig();
         }
         return heatSourceConfig;
     }
 
-    public GuiConfig getCookingPotGuiConfig() {
+    public synchronized GuiConfig getCookingPotGuiConfig() {
         if (cookingPotGuiConfig == null) {
             cookingPotGuiConfig = GuiConfig.createDefault();
         }
         return cookingPotGuiConfig;
     }
 
-    public GuiConfig getCookingPotGuiConfig(String customId) {
+    public synchronized GuiConfig getCookingPotGuiConfig(String customId) {
         if (customId == null || customId.isBlank()) {
             return getCookingPotGuiConfig();
         }
@@ -1923,14 +1993,14 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         return customConfig != null ? customConfig : getCookingPotGuiConfig();
     }
 
-    public ConfigurationSection getRecipeViewGuiSection() {
+    public synchronized ConfigurationSection getRecipeViewGuiSection() {
         if (guiConfig == null) {
             guiConfig = configFiles.loadGui();
         }
         return guiConfig.getConfigurationSection("recipe-view-gui");
     }
 
-    public ConfigurationSection getRecipeBookGuiSection() {
+    public synchronized ConfigurationSection getRecipeBookGuiSection() {
         if (guiConfig == null) {
             guiConfig = configFiles.loadGui();
         }
@@ -1957,14 +2027,14 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         return Collections.unmodifiableMap(configs);
     }
 
-    public StrawDropConfig getStrawDropConfig() {
+    public synchronized StrawDropConfig getStrawDropConfig() {
         if (strawDropConfig == null) {
             strawDropConfig = new StrawDropConfig();
         }
         return strawDropConfig;
     }
 
-    public PetFoodConfig getPetFoodConfig() {
+    public synchronized PetFoodConfig getPetFoodConfig() {
         if (petFoodConfig == null) {
             petFoodConfig = new PetFoodConfig();
             PetFoodConfig.setLogger(getLogger());
@@ -1972,28 +2042,28 @@ public class FarmersDelightPlugin extends JavaPlugin implements Listener {
         return petFoodConfig;
     }
 
-    public ContainerReturnConfig getContainerReturnConfig() {
+    public synchronized ContainerReturnConfig getContainerReturnConfig() {
         if (containerReturnConfig == null) {
             containerReturnConfig = new ContainerReturnConfig();
         }
         return containerReturnConfig;
     }
 
-    public CuttingBoardDisplayConfig getCuttingBoardDisplayConfig() {
+    public synchronized CuttingBoardDisplayConfig getCuttingBoardDisplayConfig() {
         if (cuttingBoardDisplayConfig == null) {
             cuttingBoardDisplayConfig = new CuttingBoardDisplayConfig();
         }
         return cuttingBoardDisplayConfig;
     }
 
-    public CuttingBoardDisplayConfig getSkilletDisplayConfig() {
+    public synchronized CuttingBoardDisplayConfig getSkilletDisplayConfig() {
         if (skilletDisplayConfig == null) {
             skilletDisplayConfig = createSkilletDisplayConfig();
         }
         return skilletDisplayConfig;
     }
 
-    public CuttingBoardDisplayConfig getStoveDisplayConfig() {
+    public synchronized CuttingBoardDisplayConfig getStoveDisplayConfig() {
         if (stoveDisplayConfig == null) {
             stoveDisplayConfig = createStoveDisplayConfig();
         }

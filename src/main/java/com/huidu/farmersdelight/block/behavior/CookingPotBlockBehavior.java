@@ -594,7 +594,13 @@ public class CookingPotBlockBehavior extends FarmersDelightBlockBehavior impleme
 
             for (Map.Entry<BlockPosKey, CookingPotBlockEntity> posEntry : worldEntry.getValue().entrySet()) {
                 BlockPosKey posKey = posEntry.getKey();
-                saveBlockEntityData(world, posKey);
+                try {
+                    saveBlockEntityData(world, posKey);
+                } catch (RuntimeException | LinkageError failure) {
+                    // One broken pot must not abort the rest of the shutdown batch.
+                    org.bukkit.Bukkit.getLogger().log(java.util.logging.Level.WARNING,
+                            "Failed to save FarmersDelight cooking pot at " + posKey, failure);
+                }
             }
         }
     }
@@ -605,7 +611,12 @@ public class CookingPotBlockBehavior extends FarmersDelightBlockBehavior impleme
             if (world == null) continue;
 
             for (BlockPosKey posKey : worldEntry.getValue().keySet()) {
-                markBlockEntityDirty(world, posKey);
+                try {
+                    markBlockEntityDirty(world, posKey);
+                } catch (RuntimeException | LinkageError failure) {
+                    org.bukkit.Bukkit.getLogger().log(java.util.logging.Level.WARNING,
+                            "Failed to mark FarmersDelight cooking pot dirty at " + posKey, failure);
+                }
             }
         }
     }
@@ -757,6 +768,7 @@ public class CookingPotBlockBehavior extends FarmersDelightBlockBehavior impleme
                                                      Direction direction,
                                                      boolean preferEmptySlots) {
         synchronized (entity.getLock()) {
+            if (entity.hasOutputReservation() || !controller.acceptsLayout(entity.getLayout())) return item.clone();
             controller.refreshFromEntity(entity);
             return controller.insertStackThroughFace(item, direction, preferEmptySlots);
         }
@@ -959,9 +971,19 @@ public class CookingPotBlockBehavior extends FarmersDelightBlockBehavior impleme
             return false;
         }
 
-        ItemStack meal = blockEntity.useHeldContainerOnPendingMeal(player, heldItem);
+        CookingPotBlockEntity.HeldServing taken = blockEntity.useHeldContainerOnPendingMeal(heldItem);
+        ItemStack meal = taken == null ? null : taken.item();
         if (meal == null || meal.getType().isAir()) {
             return false;
+        }
+
+        if (!ItemDelivery.tryGiveOrDrop(player, posKey.toLocation(world).add(0.5, 0.7, 0.5), meal)) {
+            if (!blockEntity.restoreHeldContainerMealAfterFailedDelivery(taken)) {
+                plugin.getLogger().severe("Could not restore a held-container meal after delivery was refused at "
+                        + posKey + ". Manual recovery is required.");
+            }
+            saveBlockEntityData(world, posKey);
+            return true;
         }
 
         if (player.getGameMode() != GameMode.CREATIVE) {
@@ -971,11 +993,6 @@ public class CookingPotBlockBehavior extends FarmersDelightBlockBehavior impleme
                         ? EquipmentSlot.OFF_HAND : EquipmentSlot.HAND, null);
             }
         }
-
-        ItemDelivery.giveOrDrop(player, posKey.toLocation(world).add(0.5, 0.7, 0.5), meal);
-
-        blockEntity.awardUsedRecipes(player);
-        plugin.callCookingPotExperienceEvent(player, meal, 0.0D);
 
         saveBlockEntityData(world, posKey);
         world.playSound(posKey.toLocation(world), Sound.ENTITY_ITEM_PICKUP, 1.0f, 1.0f);
@@ -1035,8 +1052,15 @@ public class CookingPotBlockBehavior extends FarmersDelightBlockBehavior impleme
         // the world + coords and is a cheap no-op when no viewer is open at this position.
         CookingPotGui.closeOpenGuisAt(world, pos.x(), pos.y(), pos.z());
         BlockPosKey posKey = new BlockPosKey(pos);
-        if (getBlockEntity(world, posKey) == null) {
-            return;
+        CookingPotBlockEntity entity = getBlockEntity(world, posKey);
+        if (entity == null) return;
+        Location drop = new Location(world, pos.x() + 0.5, pos.y() + 0.5, pos.z() + 0.5);
+        FarmersDelightPlugin owner = entity.plugin();
+        if (owner != null && entity.hasStoredContents()) {
+            com.huidu.farmersdelight.storage.StationDropRecovery.archivePot(owner, drop,
+                    CookingPotBlockEntityController.saveData(entity));
+        } else {
+            entity.dropUsedRecipeExperience(drop);
         }
         saveBlockEntityData(world, posKey);
         removeBlockEntity(world, posKey, false);
@@ -1057,6 +1081,9 @@ public class CookingPotBlockBehavior extends FarmersDelightBlockBehavior impleme
             return null;
         }
 
+        if (!CustomBlockUtils.ownsBlockRegion(plugin, world, pos)) {
+            return null;
+        }
         CEWorld ceWorld = CustomBlockUtils.getCEWorld(world);
         if (ceWorld == null) {
             return null;
@@ -1073,11 +1100,12 @@ public class CookingPotBlockBehavior extends FarmersDelightBlockBehavior impleme
                 // going through getOrCreateBlockEntity, so apply parked saved data here too — otherwise
                 // the hopper reads/fills an empty shadow and the late apply overwrites its insertions.
                 controller.loadPendingDataIfReady();
-                entity = getBlockEntity(world, pos);
+                // Bind even an empty pot on first access. A delayed setChanged must never create
+                // a new entity or select a replacement pot by coordinates.
+                entity = getOrCreateBlockEntity(world, new BlockPosKey(pos), this);
             }
-            if (entity != null) {
-                controller.refreshFromEntity(entity);
-            }
+            if (entity.hasOutputReservation() || !controller.acceptsLayout(entity.getLayout())) return null;
+            controller.refreshFromEntity(entity);
             return controller.container();
         });
     }

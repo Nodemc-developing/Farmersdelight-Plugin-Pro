@@ -102,6 +102,7 @@ class BasketTransferConservationTest {
             return (Inventory) Proxy.newProxyInstance(Inventory.class.getClassLoader(), new Class<?>[]{Inventory.class},
                     (proxy, method, args) -> switch (method.getName()) {
                         case "getStorageContents" -> new ItemStack[]{stack};
+                case "getItem" -> stack;
                         case "setItem" -> {
                             ++writes;
                             stack = (ItemStack) args[1];
@@ -113,6 +114,10 @@ class BasketTransferConservationTest {
                             lastReceived = given.clone();
                             int accepted = Math.min(capacity - stored, given.getAmount());
                             stored += accepted;
+                    if (accepted > 0) {
+                        stack = given.clone();
+                        stack.setAmount(stored);
+                    }
                             given.setAmount(given.getAmount() - accepted);
                             yield given.getAmount() == 0 ? new HashMap<Integer, ItemStack>() : new HashMap<>(Map.of(0, given));
                         }
@@ -144,6 +149,9 @@ class BasketTransferConservationTest {
         @Override public Material getType() { return Material.STONE; }
         @Override public int getAmount() { return amount; }
         @Override public void setAmount(int amount) { this.amount = amount; }
+        @Override public boolean isSimilar(ItemStack other) {
+            return other instanceof Stack value && components.equals(value.components);
+        }
         @Override public Stack clone() { return new Stack(amount, components); }
     }
 }

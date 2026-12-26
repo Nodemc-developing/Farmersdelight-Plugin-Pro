@@ -2,7 +2,7 @@ package com.huidu.farmersdelight.gui.editor;
 
 import com.huidu.farmersdelight.api.config.ConfigFileUpdater;
 import com.huidu.farmersdelight.config.YamlFileTransactions;
-import com.huidu.farmersdelight.recipe.RecipeFileLoader;
+import com.huidu.farmersdelight.config.PlainYamlDocuments;
 import com.huidu.farmersdelight.recipe.RecipeIngredient;
 import com.huidu.farmersdelight.recipe.RecipeItemCodec;
 import com.huidu.farmersdelight.recipe.RecipeSerializer;
@@ -24,6 +24,15 @@ import org.bukkit.inventory.ItemStack;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.StringReader;
+import java.nio.file.Files;
+import java.util.HashSet;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.nodes.MappingNode;
+import org.yaml.snakeyaml.nodes.Node;
+import org.yaml.snakeyaml.nodes.ScalarNode;
+import org.yaml.snakeyaml.nodes.SequenceNode;
+import org.yaml.snakeyaml.nodes.Tag;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -45,9 +54,7 @@ public final class RecipeEditorStore {
         this.plugin = plugin;
     }
 
-    private record Edit(File file, String localPath, YamlMutation mutation, boolean literal) {
-        private Edit(File file, String localPath, YamlMutation mutation) { this(file, localPath, mutation, false); }
-    }
+    private record Edit(File file, YamlMutation mutation) {}
 
     public boolean saveCookingPotRecipe(CookingPotRecipe recipe, String customGroupId) {
         return captureAndReload(() -> cookingPotEdit(recipe, customGroupId));
@@ -66,20 +73,16 @@ public final class RecipeEditorStore {
         if (group == null || group.isBlank()) {
             RecipeOwner owner = AddonRecipeFiles.ownerOf("cooking_pot", recipe.getId());
             if (owner != null) {
-                return external(owner, yaml -> {
-                    ConfigurationSection previous = yaml.getConfigurationSection(owner.yamlPath());
-                    com.huidu.farmersdelight.config.PlainYamlDocuments.setValue(yaml, owner.yamlPath(),
-                            mergeRecipeBody(previous == null ? Map.of() : previous.getValues(false), body));
-                });
+                return external(owner, body);
             }
             if (plugin.getCookingPotRecipes().isExternalRecipe(recipe.getId())) {
                 RecipeSource target = new RecipeSource(RecipePackFiles.file(plugin, COOKING_POT_FILE),
                         List.of(NativeRecipeSchema.EDITOR_ROOT, recipe.getId()), true);
                 Map<String, Object> formatted = RecipeSchemaAdapter.formatPot(body, true);
-                return new Edit(target.file().toFile(), null, yaml -> {
+                return new Edit(target.file().toFile(), yaml -> {
                     saveRecipeSource(yaml, target, formatted, true);
                     setExternalOverride(yaml, "cooking_pot", recipe.getId(), true);
-                }, true);
+                });
             }
         }
         RecipeSource target = new RecipeSource(RecipePackFiles.file(plugin, COOKING_POT_FILE),
@@ -101,14 +104,14 @@ public final class RecipeEditorStore {
         if (group == null || group.isBlank()) {
             RecipeOwner owner = AddonRecipeFiles.ownerOf("cooking_pot", id);
             if (owner != null) {
-                return external(owner, yaml -> yaml.set(owner.yamlPath(), null));
+                return external(owner, null);
             }
             if (plugin.getCookingPotRecipes().isExternalRecipe(id)) {
-                return new Edit(RecipePackFiles.file(plugin, COOKING_POT_FILE).toFile(), null, yaml -> {
+                return new Edit(RecipePackFiles.file(plugin, COOKING_POT_FILE).toFile(), yaml -> {
                     deleteRecipeSource(yaml, new RecipeSource(RecipePackFiles.file(plugin, COOKING_POT_FILE),
                             List.of(NativeRecipeSchema.EDITOR_ROOT, id), true), true, RecipePackFiles.file(plugin, COOKING_POT_FILE));
                     setExternalOverride(yaml, "cooking_pot", id, false);
-                }, true);
+                });
             }
         }
         return recipeEdit(new RecipeSource(RecipePackFiles.file(plugin, COOKING_POT_FILE),
@@ -130,20 +133,16 @@ public final class RecipeEditorStore {
         if (source != null) return recipeEdit(source, body, false);
         RecipeOwner owner = AddonRecipeFiles.ownerOf("cutting_board", id);
         if (owner != null) {
-            return external(owner, yaml -> {
-                ConfigurationSection previous = yaml.getConfigurationSection(owner.yamlPath());
-                com.huidu.farmersdelight.config.PlainYamlDocuments.setValue(yaml, owner.yamlPath(),
-                        mergeRecipeBody(previous == null ? Map.of() : previous.getValues(false), body));
-            });
+            return external(owner, body);
         }
         if (plugin.getCuttingBoardRecipes().isExternalRecipe(id)) {
             RecipeSource target = new RecipeSource(RecipePackFiles.file(plugin, CUTTING_BOARD_FILE),
                     List.of(NativeRecipeSchema.EDITOR_ROOT, id), true);
             Map<String, Object> formatted = RecipeSchemaAdapter.formatBoard(body, true);
-            return new Edit(target.file().toFile(), null, yaml -> {
+            return new Edit(target.file().toFile(), yaml -> {
                 saveRecipeSource(yaml, target, formatted, false);
                 setExternalOverride(yaml, "cutting_board", id, true);
-            }, true);
+            });
         }
         return recipeEdit(new RecipeSource(RecipePackFiles.file(plugin, CUTTING_BOARD_FILE), List.of(NativeRecipeSchema.EDITOR_ROOT, id), true), body, false);
     }
@@ -161,14 +160,14 @@ public final class RecipeEditorStore {
         if (source != null) return recipeEdit(source, null, false);
         RecipeOwner owner = AddonRecipeFiles.ownerOf("cutting_board", id);
         if (owner != null) {
-            return external(owner, yaml -> yaml.set(owner.yamlPath(), null));
+            return external(owner, null);
         }
         if (plugin.getCuttingBoardRecipes().isExternalRecipe(id)) {
-            return new Edit(RecipePackFiles.file(plugin, CUTTING_BOARD_FILE).toFile(), null, yaml -> {
+            return new Edit(RecipePackFiles.file(plugin, CUTTING_BOARD_FILE).toFile(), yaml -> {
                 deleteRecipeSource(yaml, new RecipeSource(RecipePackFiles.file(plugin, CUTTING_BOARD_FILE),
                         List.of(NativeRecipeSchema.EDITOR_ROOT, id), true), false, RecipePackFiles.file(plugin, CUTTING_BOARD_FILE));
                 setExternalOverride(yaml, "cutting_board", id, false);
-            }, true);
+            });
         }
         return recipeEdit(new RecipeSource(RecipePackFiles.file(plugin, CUTTING_BOARD_FILE),
                 List.of(NativeRecipeSchema.EDITOR_ROOT, id), true, true), null, false);
@@ -179,10 +178,10 @@ public final class RecipeEditorStore {
                 ? RecipeSchemaAdapter.formatPot(body, true)
                 : RecipeSchemaAdapter.formatBoard(body, true);
         java.nio.file.Path defaultFile = formatted == null ? RecipePackFiles.file(plugin, pot ? COOKING_POT_FILE : CUTTING_BOARD_FILE) : null;
-        return new Edit(source.file().toFile(), null, yaml -> {
+        return new Edit(source.file().toFile(), yaml -> {
             if (formatted == null) { deleteRecipeSource(yaml, source, pot, defaultFile); return; }
             saveRecipeSource(yaml, source, formatted, pot);
-        }, true);
+        });
     }
 
     static void saveRecipeSource(YamlConfiguration yaml, RecipeSource source, Map<String, Object> formatted) {
@@ -312,8 +311,10 @@ public final class RecipeEditorStore {
         }
     }
 
-    private Edit external(RecipeOwner owner, YamlMutation mutation) {
-        return new Edit(owner.file(), null, mutation);
+    private Edit external(RecipeOwner owner, Map<String, Object> body) {
+        RecipeSource target = new RecipeSource(owner.file().toPath(), List.of(owner.root(), owner.key()), false, true);
+        return new Edit(owner.file(), yaml -> target.put(yaml,
+                body == null ? null : mergeRecipeBody(target.body(yaml), body)));
     }
 
     public CompletableFuture<Boolean> saveFoodGroupAsync(String originalId, com.huidu.farmersdelight.recipe.FoodGroupSnapshot.Group group) {
@@ -322,12 +323,12 @@ public final class RecipeEditorStore {
             RecipeSource old = originalId == null ? null : com.huidu.farmersdelight.recipe.FoodGroupStore.sourceOf(originalId);
             List<String> keys = old == null ? List.of("food_groups", group.id()) : List.of(old.keys().getFirst(), group.id());
             RecipeSource target = new RecipeSource(old == null ? RecipePackFiles.file(plugin, RecipePackFiles.GROUP_FILE) : old.file(), keys, false);
-            return new Edit(target.file().toFile(), null, yaml -> {
+            return new Edit(target.file().toFile(), yaml -> {
                 Map<String, Object> merged = old == null ? target.body(yaml) : old.body(yaml);
                 merged.putAll(body);
                 if (old != null && !originalId.equals(group.id())) old.put(yaml, null);
                 target.put(yaml, merged);
-            }, true);
+            });
         });
     }
 
@@ -335,7 +336,7 @@ public final class RecipeEditorStore {
         return captureAsync(() -> {
             RecipeSource source = com.huidu.farmersdelight.recipe.FoodGroupStore.sourceOf(id);
             if (source == null) throw new IllegalStateException("No editable food-group source: " + id);
-            return new Edit(source.file().toFile(), null, yaml -> source.put(yaml, null), true);
+            return new Edit(source.file().toFile(), yaml -> source.put(yaml, null));
         });
     }
 
@@ -446,21 +447,15 @@ public final class RecipeEditorStore {
     private boolean apply(Edit edit) {
         try {
             return YamlFileTransactions.execute(edit.file().toPath(), () -> {
-                YamlConfiguration yaml;
-                if (edit.localPath() != null) {
-                    yaml = RecipeFileLoader.loadPlainRecipeFile(plugin, edit.localPath());
-                    if (yaml == null) {
-                        throw new IOException("Cannot read recipe file; edit was refused");
-                    }
-                } else {
-                    // Strict plain parsing keeps legacy serialization maps untouched during worker I/O.
-                    yaml = edit.file().isFile() ? edit.literal()
-                            ? com.huidu.farmersdelight.config.PlainYamlDocuments.readLiteral(edit.file().toPath())
-                            : com.huidu.farmersdelight.config.PlainYamlDocuments.read(edit.file().toPath()) : new YamlConfiguration();
-                    if (edit.literal()) yaml.options().pathSeparator('\u0001');
-                }
+                var path = edit.file().toPath();
+                String original = Files.exists(path) ? Files.readString(path) : null;
+                YamlConfiguration yaml = readForEdit(original == null ? "" : original);
                 edit.mutation().apply(yaml);
-                writeAtomically(edit.file(), yaml.saveToString());
+                String output = verifiedOutput(yaml);
+                if (original == null ? Files.exists(path) : !original.equals(Files.readString(path))) {
+                    throw new IOException("Recipe file changed during editing");
+                }
+                writeAtomically(edit.file(), output);
                 return true;
             });
         } catch (Exception error) {
@@ -522,21 +517,49 @@ public final class RecipeEditorStore {
         return result;
     }
 
-    private static void putRecipe(YamlConfiguration yaml, String rootName, String id, Object value) {
-        ConfigurationSection root = yaml.getConfigurationSection(rootName);
-        Map<String, Object> entries = root == null
-                ? new LinkedHashMap<>()
-                : new LinkedHashMap<>(root.getValues(false));
-        if (value == null) {
-            entries.remove(id);
-        } else {
-            entries.put(id, value);
+    static YamlConfiguration readForEdit(String text) throws IOException, org.bukkit.configuration.InvalidConfigurationException {
+        // Compose only. Constructing arbitrary Bukkit objects is unsafe for third-party packs.
+        Node root = new Yaml().compose(new StringReader(text));
+        if (root != null) {
+            if (!(root instanceof MappingNode)) throw new IOException("Expected a YAML mapping");
+            checkMappingKeys(root);
         }
-        com.huidu.farmersdelight.config.PlainYamlDocuments.setValue(yaml, rootName, entries.isEmpty() ? null : entries);
+        return PlainYamlDocuments.parse(text, true);
+    }
+
+    private static void checkMappingKeys(Node node) throws IOException {
+        if (node.getAnchor() != null || Tag.MERGE.equals(node.getTag()) || Tag.NULL.equals(node.getTag())) {
+            throw new IOException("Cannot safely rewrite YAML anchors, merges or null values");
+        }
+        if (node instanceof MappingNode mapping) {
+            var keys = new HashSet<String>();
+            for (var entry : mapping.getValue()) {
+                if (!(entry.getKeyNode() instanceof ScalarNode key) || key.getAnchor() != null
+                        || Tag.MERGE.equals(key.getTag()) || !keys.add(key.getValue())) {
+                    throw new IOException("Ambiguous or duplicate recipe key");
+                }
+                checkMappingKeys(entry.getValueNode());
+            }
+        } else if (node instanceof SequenceNode sequence) {
+            for (var entry : sequence.getValue()) checkMappingKeys(entry);
+        }
+    }
+
+    static String verifiedOutput(YamlConfiguration yaml) throws IOException, org.bukkit.configuration.InvalidConfigurationException {
+        String text = yaml.saveToString();
+        var parsed = PlainYamlDocuments.parse(text, true);
+        if (!NativeRecipeSchema.copy(yaml.getValues(false)).equals(NativeRecipeSchema.copy(parsed.getValues(false)))) {
+            throw new IOException("Serializing the recipe would change its data");
+        }
+        return text;
     }
 
     private static void setExternalOverride(YamlConfiguration yaml, String station, String id, boolean enabled) {
         ConfigurationSection root = yaml.getConfigurationSection(EXTERNAL_OVERRIDES_ROOT);
+        if (root == null && yaml.contains(EXTERNAL_OVERRIDES_ROOT)
+                || root != null && root.contains(station) && !root.isList(station)) {
+            throw new IllegalStateException("Invalid recipe override mapping");
+        }
         List<String> ids = root == null ? new ArrayList<>() : new ArrayList<>(root.getStringList(station));
         ids.removeIf(id::equals);
         if (enabled) {

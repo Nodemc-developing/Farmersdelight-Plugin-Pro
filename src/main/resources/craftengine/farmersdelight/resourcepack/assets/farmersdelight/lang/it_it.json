@@ -295,6 +295,7 @@
   "gui.editor.feedback.no_input": "The recipe needs an input item.",
   "gui.editor.feedback.no_result": "The recipe needs a result item.",
   "gui.editor.feedback.too_many_ingredients": "This recipe has %s ingredients but only %s slots are shown; extra ingredients are not editable here.",
+  "gui.editor.feedback.recipe_oversized_readonly": "This recipe has more tools or results than the editor can show. It is read-only.",
   "gui.editor.feedback.too_many_results": "This recipe has %s results but only %s slots are shown; extra results are not editable here.",
   "gui.editor.feedback.saved": "Saved recipe %s and reloaded.",
   "gui.editor.feedback.save_failed": "Failed to save the recipe (see console).",

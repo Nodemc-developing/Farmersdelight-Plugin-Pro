@@ -243,5 +243,48 @@ class IndependentContentTest(unittest.TestCase):
             load_contract(path)
 
 
+class BundledGameplayTest(unittest.TestCase):
+    @staticmethod
+    def document(name):
+        root = Path(__file__).resolve().parents[1] / "src/main/resources/craftengine/farmersdelight/configuration"
+        return yaml.safe_load((root / f"{name}.yml").read_text(encoding="utf-8"))
+
+    def test_knife_recovers_only_the_remaining_cake_slices(self):
+        cake = self.document("vanilla_loots")["vanilla_loots"]["farmersdelight:cake_slices_from_knife"]
+        self.assertEqual(cake["conditions"], [{"type": "farmersdelight:is_knife"}])
+        choices = cake["loot"]["pools"][0]["entries"][0]["children"]
+        self.assertEqual(len(choices), 7)
+        for bites, choice in enumerate(choices):
+            self.assertEqual(choice["conditions"][0]["properties"]["bites"], str(bites))
+            self.assertEqual(choice["item"], "farmersdelight:cake_slice")
+            self.assertEqual(choice["functions"], [{"type": "set_count", "count": 7 - bites}])
+
+    def test_candle_cake_retains_vanilla_candle_drops(self):
+        cake = self.document("candle_cake_loots")["vanilla_loots"]["farmersdelight:candle_cake_slices_from_knife"]
+        self.assertEqual(len(set(cake["targets"])), 17)
+        self.assertIn("minecraft:candle_cake", cake["targets"])
+        self.assertNotIn("overwrite", cake)
+        pool = cake["loot"]["pools"][0]
+        self.assertEqual(pool["conditions"], [{"type": "farmersdelight:is_knife"}])
+        self.assertEqual(pool["entries"][0]["functions"], [{"type": "set_count", "count": 7}])
+
+    def test_bales_signal_and_egg_carton_uses_slab_loot(self):
+        blocks = self.document("blocks")["block"]
+        for bale in ("rice_bale", "straw_bale"):
+            self.assertIn({"type": "farmersdelight:campfire_signal_smoke"}, blocks[f"farmersdelight:{bale}"]["behavior"])
+        carton = self.document("content_recovery")["blocks"]["farmersdelight:egg_carton"]
+        self.assertEqual(carton["loot"], {"template": "default:loot_table/slab"})
+
+    def test_pie_slice_inherits_one_speed_effect_and_cocoa_cleanses_once(self):
+        data = self.document("items")
+        pie = data["items"]["farmersdelight:pumpkin_pie_slice"]
+        self.assertNotIn("events", pie)
+        functions = data["templates"][pie["template"]]["events"][0]["functions"]
+        self.assertEqual([entry["potion-effect"] for entry in functions], ["minecraft:speed"])
+        cocoa = data["items"]["farmersdelight:hot_cocoa"]
+        self.assertEqual(cocoa["events"][0]["functions"],
+                         [{"type": "farmersdelight:remove_random_effect", "harmful_only": True}])
+
+
 if __name__ == "__main__":
     unittest.main()

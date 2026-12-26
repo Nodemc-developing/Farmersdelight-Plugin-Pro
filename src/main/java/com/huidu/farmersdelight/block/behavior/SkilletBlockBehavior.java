@@ -239,8 +239,7 @@ public class SkilletBlockBehavior extends FarmersDelightBlockBehavior implements
             return;
         }
         Location location = new Location(world, pos.x(), pos.y(), pos.z());
-        // breakSkillet persists and dirties only the region-owned location being removed.
-        manager.breakSkillet(location, location.clone().add(0.5, 0.5, 0.5), false);
+        manager.breakSkillet(location, location.clone().add(0.5, 0.5, 0.5), true, true);
     }
 
     @Override
@@ -258,6 +257,9 @@ public class SkilletBlockBehavior extends FarmersDelightBlockBehavior implements
             return null;
         }
 
+        if (!CustomBlockUtils.ownsBlockRegion(plugin, world, pos)) {
+            return null;
+        }
         CEWorld ceWorld = CustomBlockUtils.getCEWorld(world);
         if (ceWorld == null) {
             return null;

@@ -70,6 +70,8 @@ public final class BehaviorRegistrar {
         registerBehavior("farmersdelight:sandy_shrub", com.huidu.farmersdelight.block.behavior.SandyShrubBlockBehavior.factory(plugin));
         registerBehavior(Constants.BEHAVIOR_TOMATO_VINE, TomatoVineBlockBehavior.factory(plugin));
         registerBehavior("farmersdelight:tomato_growth", com.huidu.farmersdelight.block.behavior.TomatoGrowthBlockBehavior.factory(plugin));
+        registerBehavior(Constants.BEHAVIOR_CAMPFIRE_SIGNAL_SMOKE,
+                (block, section) -> new com.huidu.farmersdelight.block.behavior.CampfireSignalSmokeBehavior(block, plugin));
         registerBehavior(Constants.BEHAVIOR_ORGANIC_COMPOST, OrganicCompostBlockBehavior.FACTORY);
         registerBehavior(Constants.BEHAVIOR_RICH_SOIL, RichSoilBlockBehavior.FACTORY);
         registerBehavior(Constants.BEHAVIOR_RICH_SOIL_FARMLAND, RichSoilFarmlandBlockBehavior.factory(plugin));

@@ -1,20 +1,21 @@
 package com.huidu.farmersdelight.block.behavior;
 
+import com.huidu.farmersdelight.util.compat.SleepingTickerBridge;
+import net.momirealms.craftengine.bukkit.util.ItemStackUtils;
+import net.momirealms.craftengine.core.block.ImmutableBlockState;
+import net.momirealms.craftengine.core.block.entity.tick.BlockEntityTicker;
+import net.momirealms.craftengine.core.world.CEWorld;
+import net.momirealms.craftengine.core.world.Container;
 import com.huidu.farmersdelight.FarmersDelightPlugin;
 import com.huidu.farmersdelight.manager.TickManager;
 import com.huidu.farmersdelight.util.BlockPosKey;
 import com.huidu.farmersdelight.util.Constants;
 import com.huidu.farmersdelight.util.CustomBlockUtils;
-import com.huidu.farmersdelight.util.compat.SleepingTickerBridge;
 import net.momirealms.craftengine.bukkit.item.BukkitItemManager;
-import net.momirealms.craftengine.bukkit.util.ItemStackUtils;
 import com.huidu.farmersdelight.util.ItemUtils;
 import net.momirealms.craftengine.bukkit.world.BukkitContainer;
 import net.momirealms.craftengine.core.block.entity.BlockEntity;
 import net.momirealms.craftengine.core.block.entity.BlockEntityController;
-import net.momirealms.craftengine.core.block.ImmutableBlockState;
-import net.momirealms.craftengine.core.block.entity.tick.BlockEntityTicker;
-import net.momirealms.craftengine.core.world.CEWorld;
 import net.momirealms.craftengine.core.entity.player.Player;
 import net.momirealms.craftengine.core.item.Item;
 import net.momirealms.craftengine.core.item.component.DataComponentKeys;
@@ -22,7 +23,6 @@ import net.momirealms.craftengine.core.plugin.CraftEngine;
 import net.momirealms.craftengine.core.plugin.config.Config;
 import net.momirealms.craftengine.core.util.Direction;
 import net.momirealms.craftengine.core.util.VersionHelper;
-import net.momirealms.craftengine.core.world.Container;
 import net.momirealms.craftengine.core.world.WorldPosition;
 import net.momirealms.craftengine.core.world.WorldlyContainer;
 import net.momirealms.craftengine.libraries.nbt.CompoundTag;
@@ -40,45 +40,41 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class CookingPotBlockEntityController extends BlockEntityController implements BukkitContainer, WorldlyContainer, InventoryHolder {
 
     private static final String DATA_VERSION = "data_version";
     private static final String ITEMS = "items";
+    private static final String LAYOUT = "slot_layout";
     private static final String COOKING_PROGRESS = "cooking_progress";
     private static final String COOKING_DURATION = "cooking_duration";
+    private static final String PROGRESS_RECIPE = "progress_recipe";
+    private static final String PROGRESS_GROUP = "progress_group";
     private static final String MEAL_CONTAINER = "meal_container";
+    private static final String RECIPES_USED = "recipes_used";
 
     private final FarmersDelightPlugin plugin;
     private final CookingPotBlockBehavior behavior;
     private final CookingPotLayout layout;
     private final Item[] items;
     private final boolean[] dirtySlots;
-    // The entity value each slot's shadow was last read from (refreshFromEntity). Lets writeToEntity tell a
-    // local hopper in-place grow (shadow changed, entity still equals this baseline) apart from a concurrent
-    // entity write by another region's GUI viewer (entity no longer equals this baseline) — so it persists
-    // the grow but never clobbers the concurrent write with a stale shadow.
+    // The entity value each slot's shadow was last read from (refreshFromEntity).
     private final ItemStack[] entityBaseline;
     // Original Bukkit ItemStacks for non-CE items (e.g. MMOItems), preserved through CE wrap/unwrap.
     private final ItemStack[] nonCeOriginal;
     private final Object container;
     private final Inventory inventory;
     private ItemStack mealContainer;
-    private int cookingProgress;
-    private int cookingDuration = 200;
+    private CookingPotBlockEntity.Progress progress = new CookingPotBlockEntity.Progress(null, null, 0, 200);
+    // A retained container must not extract from a replacement pot at the same coordinates.
+    private volatile CookingPotBlockEntity shadowOwner;
     private int maxStackSize = 99;
     private boolean allSlotsDirty;
-    private volatile CompoundTag pendingLoadData;
-    // Snapshot taken when the plugin-side entity is dropped on chunk unload. CraftEngine's chunk cache can
-    // serve this same controller object back on a quick reload without ever re-running loadCustomData, so
-    // the snapshot both feeds saveCustomData while the entity is gone and re-hydrates the entity on reload.
-    private volatile CompoundTag pendingSaveData;
-    // Guards loadPendingDataIfReady against re-entry: applying pending data creates the plugin entity,
-    // whose creation hook flushes pending data again.
-    private volatile boolean applyingPendingLoad;
-    // The block pos is fixed for this controller's lifetime; cache the key so getItem/contents
-    // (called per slot during container scans) need not reallocate it on every access.
-    private volatile BlockPosKey cachedPosKey;
+    // CE may reuse this controller without calling loadCustomData on a quick reload.
+    private final AtomicReference<CompoundTag> pendingData = new AtomicReference<>();
+    private final AtomicBoolean applyingPendingLoad = new AtomicBoolean();
+    private final BlockPosKey posKey;
     private volatile SleepingTickerBridge<CookingPotBlockEntityController> sleepingTicker;
     private final AtomicBoolean wakeQueued = new AtomicBoolean();
     private volatile boolean tickLoaded;
@@ -89,6 +85,7 @@ public final class CookingPotBlockEntityController extends BlockEntityController
     public CookingPotBlockEntityController(FarmersDelightPlugin plugin, BlockEntity blockEntity, CookingPotBlockBehavior behavior) {
         super(blockEntity);
         this.plugin = plugin;
+        this.posKey = new BlockPosKey(blockEntity.pos);
         this.behavior = behavior;
         this.layout = behavior != null ? behavior.getLayout() : CookingPotLayout.DEFAULT;
         this.items = new Item[this.layout.size()];
@@ -98,6 +95,10 @@ public final class CookingPotBlockEntityController extends BlockEntityController
         Arrays.fill(this.items, Item.empty());
         this.container = CraftEngine.instance().platform().createContainer(this);
         this.inventory = CraftInventoryProxy.INSTANCE.newInstance(this.container);
+    }
+
+    boolean acceptsLayout(CookingPotLayout candidate) {
+        return layout.equals(candidate);
     }
 
     public Object container() {
@@ -133,14 +134,14 @@ public final class CookingPotBlockEntityController extends BlockEntityController
         if (sleepingTicker != null && plugin != null && plugin.getTickManager() != null) {
             ticksUntilWork = plugin.getTickManager().nativeWorkIntervalTicks();
             ticksInWorkPass = 0;
-            plugin.getTickManager().registerNativePot(getBukkitWorld(), posKey(), this);
+            plugin.getTickManager().registerNativePot(getBukkitWorld(), posKey, this);
         }
     }
 
     private void retireNativeTick() {
         tickLoaded = false;
         if (plugin != null && plugin.getTickManager() != null) {
-            plugin.getTickManager().unregisterNativePot(getBukkitWorld(), posKey(), this);
+            plugin.getTickManager().unregisterNativePot(getBukkitWorld(), posKey, this);
         }
         if (sleepingTicker != null) sleepingTicker.sleep();
     }
@@ -154,12 +155,13 @@ public final class CookingPotBlockEntityController extends BlockEntityController
         ticksUntilWork = plugin.getTickManager().nativeWorkIntervalTicks();
         if (getEntityIfLoaded() == null) {
             loadPendingDataIfReady();
-            getOrCreateEntity();
+            World world = getBukkitWorld();
+            if (world != null) CookingPotBlockBehavior.getOrCreateBlockEntity(posKey.toLocation(world));
         }
         // Four actual awake callbacks form one work pass; sleeping time never becomes catch-up time.
-        if (!plugin.getTickManager().tickNativePot(getBukkitWorld(), posKey(), this, elapsedTicks)) {
+        if (!plugin.getTickManager().tickNativePot(getBukkitWorld(), posKey, this, elapsedTicks)) {
             sleepingTicker.sleep();
-            plugin.getTickManager().nativePotStateChanged(getBukkitWorld(), posKey(), this, true);
+            plugin.getTickManager().nativePotStateChanged(getBukkitWorld(), posKey, this, true);
         }
     }
 
@@ -169,17 +171,18 @@ public final class CookingPotBlockEntityController extends BlockEntityController
         World world = getBukkitWorld();
         if (world == null || !wakeQueued.compareAndSet(false, true)) return;
         try {
-            plugin.scheduler().runAt(world, blockEntity.pos.x() >> 4, blockEntity.pos.z() >> 4, () -> {
+            boolean accepted = plugin.scheduler().tryRunAt(world, blockEntity.pos.x() >> 4, blockEntity.pos.z() >> 4, () -> {
                 wakeQueued.set(false);
                 TickManager manager = plugin.getTickManager();
-                if (!tickLoaded || manager == null || !manager.isNativePotRegistered(world, posKey(), this)) return;
+                if (!tickLoaded || manager == null || !manager.isNativePotRegistered(world, posKey, this)) return;
                 if (sleepingTicker.isSleeping()) {
                     ticksUntilWork = manager.nativeWorkIntervalTicks();
                     ticksInWorkPass = 0;
                     sleepingTicker.wakeUp();
-                    manager.nativePotStateChanged(world, posKey(), this, false);
+                    manager.nativePotStateChanged(world, posKey, this, false);
                 }
             });
+            if (!accepted) wakeQueued.set(false);
         } catch (RuntimeException rejected) {
             wakeQueued.set(false);
             if (plugin.isEnabled()) throw rejected;
@@ -192,12 +195,12 @@ public final class CookingPotBlockEntityController extends BlockEntityController
         if (sleepingTicker == null || !tickLoaded || plugin == null || !plugin.isEnabled()) return;
         World world = getBukkitWorld();
         TickManager manager = plugin.getTickManager();
-        if (world == null || manager == null || !manager.isNativePotRegistered(world, posKey(), this)) return;
+        if (world == null || manager == null || !manager.isNativePotRegistered(world, posKey, this)) return;
         if (sleepingTicker.isSleeping()) {
             ticksUntilWork = manager.nativeWorkIntervalTicks();
             ticksInWorkPass = 0;
             sleepingTicker.wakeUp();
-            manager.nativePotStateChanged(world, posKey(), this, false);
+            manager.nativePotStateChanged(world, posKey, this, false);
         }
     }
     public long tickSleepCount() { return sleepingTicker == null ? 0 : sleepingTicker.sleepCount(); }
@@ -207,74 +210,78 @@ public final class CookingPotBlockEntityController extends BlockEntityController
     public void saveCustomData(CompoundTag tag) {
         // Never rehydrate pending data here: doing so may synchronously request the chunk CraftEngine is
         // currently serializing. Reading the plugin entity from its already-loaded map does not load a chunk.
-        CompoundTag data = this.pendingSaveData;
-        if (data != null) {
-            tag.put(this.behavior.getCustomDataKey(), data);
-            return;
+        CompoundTag data = pendingData.get();
+        if (data == null) {
+            CookingPotBlockEntity entity = getEntityIfLoaded();
+            if (entity != null) {
+                data = saveData(entity);
+            } else {
+                data = pendingData.get();
+                if (data == null) data = saveSnapshotData();
+            }
         }
-        data = this.pendingLoadData;
-        if (data != null) {
-            tag.put(this.behavior.getCustomDataKey(), data);
-            return;
-        }
-        CookingPotBlockEntity entity = getEntityIfLoaded();
-        if (entity != null) {
-            refreshFromEntity(entity);
-            tag.put(this.behavior.getCustomDataKey(), saveData(entity));
-            return;
-        }
-        tag.put(this.behavior.getCustomDataKey(), saveSnapshotData());
+        tag.put(this.behavior.getCustomDataKey(), data);
     }
 
     public static CompoundTag saveData(CookingPotBlockEntity entity) {
+        return encode(snapshot(entity, false));
+    }
+
+    /** Pending portions still owe containers. Ingredients and their progress stay out of this item. */
+    public static CompoundTag savePendingMealData(CookingPotBlockEntity entity) {
+        return encode(snapshot(entity, true));
+    }
+
+    record Snapshot(CookingPotLayout layout, ItemStack[] items, CompoundTag recipes,
+                    CookingPotBlockEntity.Progress progress, ItemStack container) {}
+
+    static Snapshot snapshot(CookingPotBlockEntity entity, boolean pendingOnly) {
+        synchronized (entity.getLock()) {
+            CookingPotLayout layout = entity.getLayout();
+            ItemStack[] items;
+            if (pendingOnly) {
+                items = new ItemStack[layout.size()];
+                for (int slot : layout.pendingOutputSlotsInternal()) {
+                    items[slot] = entity.getInventorySlot(slot);
+                }
+            } else {
+                items = entity.getInventory();
+            }
+            return new Snapshot(layout, items, pendingOnly ? null : entity.saveUsedRecipes(),
+                    pendingOnly ? new CookingPotBlockEntity.Progress(null, null, 0, entity.getCookingDuration())
+                            : entity.progressSnapshot(), entity.getMealContainer());
+        }
+    }
+
+    private static CompoundTag encode(Snapshot snapshot) {
         CompoundTag data = new CompoundTag();
         data.putInt(DATA_VERSION, VersionHelper.WORLD_VERSION);
-        synchronized (entity.getLock()) {
-            data.put(ITEMS, ItemStackUtils.saveBukkitItemsAsListTag(entity.getInventoryInternal()));
-        }
-        data.putInt(COOKING_PROGRESS, entity.getCookingProgress());
-        data.putInt(COOKING_DURATION, entity.getCookingDuration());
-        ItemStack mealContainer = entity.getMealContainer();
-        if (mealContainer != null && !mealContainer.getType().isAir()) {
-            Tag mealContainerTag = ItemUtils.saveBukkitItemAsTag(mealContainer);
-            if (mealContainerTag != null) {
-                data.put(MEAL_CONTAINER, mealContainerTag);
-            }
+        saveLayout(data, snapshot.layout());
+        data.put(ITEMS, ItemStackUtils.saveBukkitItemsAsListTag(snapshot.items()));
+        if (snapshot.recipes() != null) data.put(RECIPES_USED, snapshot.recipes());
+        saveProgress(data, snapshot.progress());
+        ItemStack container = snapshot.container();
+        if (container != null && !container.getType().isAir()) {
+            Tag tag = ItemUtils.saveBukkitItemAsTag(container);
+            if (tag != null) data.put(MEAL_CONTAINER, tag);
         }
         return data;
     }
 
-    /**
-     * The drop's data when only the ready meal is packed: the pending slots' meals plus the serving container
-     * they still owe, every other slot empty and no cooking progress. Used where the pot contents are scattered
-     * instead of packed — a meal in a pending slot has already been paid for with the ingredients and has not
-     * consumed its serving container, so it is packed rather than spilled (dropping it loose would hand out a
-     * free bowl) or deleted. The mod packs that slot on every break path.
-     */
-    public static CompoundTag savePendingMealData(CookingPotBlockEntity entity) {
-        CompoundTag data = new CompoundTag();
-        data.putInt(DATA_VERSION, VersionHelper.WORLD_VERSION);
-        synchronized (entity.getLock()) {
-            ItemStack[] inventory = entity.getInventoryInternal();
-            ItemStack[] packed = new ItemStack[inventory.length];
-            for (int slot : entity.getLayout().pendingOutputSlots()) {
-                if (slot >= 0 && slot < packed.length) {
-                    packed[slot] = inventory[slot];
-                }
-            }
-            data.put(ITEMS, ItemStackUtils.saveBukkitItemsAsListTag(packed));
+    static void saveProgress(CompoundTag data, CookingPotBlockEntity.Progress progress) {
+        data.putInt(COOKING_PROGRESS, progress.ticks());
+        data.putInt(COOKING_DURATION, progress.duration());
+        if (progress.ticks() > 0 && progress.recipe() != null) {
+            data.putString(PROGRESS_RECIPE, progress.recipe());
+            if (progress.group() != null) data.putString(PROGRESS_GROUP, progress.group());
         }
-        // The packed meal is finished; any in-flight batch belongs to the ingredients that stay behind.
-        data.putInt(COOKING_PROGRESS, 0);
-        data.putInt(COOKING_DURATION, entity.getCookingDuration());
-        ItemStack mealContainer = entity.getMealContainer();
-        if (mealContainer != null && !mealContainer.getType().isAir()) {
-            Tag mealContainerTag = ItemUtils.saveBukkitItemAsTag(mealContainer);
-            if (mealContainerTag != null) {
-                data.put(MEAL_CONTAINER, mealContainerTag);
-            }
-        }
-        return data;
+    }
+
+    static CookingPotBlockEntity.Progress readProgress(CompoundTag data) {
+        String recipe = data.getString(PROGRESS_RECIPE, "");
+        String group = data.getString(PROGRESS_GROUP, "");
+        return new CookingPotBlockEntity.Progress(recipe.isBlank() ? null : recipe, group.isBlank() ? null : group,
+                data.getInt(COOKING_PROGRESS, 0), data.getInt(COOKING_DURATION, 200));
     }
 
     @Override
@@ -292,26 +299,12 @@ public final class CookingPotBlockEntityController extends BlockEntityController
     }
 
     public void loadPendingDataIfReady() {
-        if (this.applyingPendingLoad) {
-            return;
-        }
-        if (this.pendingLoadData == null && this.pendingSaveData != null) {
-            // Chunk reload served from CraftEngine's chunk cache: loadCustomData never ran (no
-            // deserialization), so the passivation snapshot is the authoritative state to re-hydrate from.
-            this.pendingLoadData = this.pendingSaveData;
-            this.pendingSaveData = null;
-        }
-        CompoundTag data = this.pendingLoadData;
-        if (data == null) {
-            return;
-        }
-        this.applyingPendingLoad = true;
+        if (pendingData.get() == null || !applyingPendingLoad.compareAndSet(false, true)) return;
         try {
-            if (loadData(data)) {
-                this.pendingLoadData = null;
-            }
+            CompoundTag data = pendingData.get();
+            if (data != null && loadData(data)) pendingData.compareAndSet(data, null);
         } finally {
-            this.applyingPendingLoad = false;
+            applyingPendingLoad.set(false);
         }
     }
 
@@ -320,7 +313,8 @@ public final class CookingPotBlockEntityController extends BlockEntityController
             return;
         }
         refreshFromEntity(entity);
-        this.pendingSaveData = saveData(entity);
+        pendingData.set(saveData(entity));
+        shadowOwner = null;
         CustomBlockUtils.markBlockEntityDirty(this.blockEntity);
     }
 
@@ -334,41 +328,49 @@ public final class CookingPotBlockEntityController extends BlockEntityController
         }
 
         int dataVersion = data.getInt(DATA_VERSION, Config.itemDataFixerUpperFallbackVersion());
-        ItemStack[] items;
-        try {
-            items = ItemStackUtils.parseBukkitItems(Optional.ofNullable(data.getList(ITEMS)).orElseGet(ListTag::new),
-                    entity.getInventorySize(),
-                    dataVersion);
-        } catch (RuntimeException e) {
-            // Corrupt/version-skewed inventory: load empty rather than aborting the whole block-entity load.
-            FarmersDelightPlugin.getInstance().getLogger()
-                    .warning("Skipping unreadable cooking pot inventory: " + e.getMessage());
-            items = new ItemStack[entity.getInventorySize()];
-        }
-        for (int i = 0; i < entity.getInventorySize(); i++) {
-            entity.setInventorySlot(i, items[i]);
-        }
-
-        entity.setCookingProgress(data.getInt(COOKING_PROGRESS, 0));
-        entity.setCookingDuration(data.getInt(COOKING_DURATION, 200));
-        Tag mealContainerTag = data.get(MEAL_CONTAINER);
-        if (mealContainerTag != null) {
-            try {
-                entity.setMealContainer(ItemStackUtils.parseBukkitItem(mealContainerTag, dataVersion));
-            } catch (RuntimeException e) {
-                FarmersDelightPlugin.getInstance().getLogger()
-                        .warning("Skipping unreadable cooking pot meal container: " + e.getMessage());
-                entity.setMealContainer(null);
+        ListTag itemList = Optional.ofNullable(data.getList(ITEMS)).orElseGet(ListTag::new);
+        CookingPotLayout layout = readLayout(data, entity.getLayout());
+        ItemStack[] items = new ItemStack[layout.size()];
+        for (int i = 0; i < itemList.size(); i++) {
+            CompoundTag slotTag = itemList.getCompound(i);
+            int slot = slotTag.getInt("slot");
+            if (slot >= 0 && slot < items.length) {
+                items[slot] = ItemStackUtils.parseBukkitItem(slotTag, dataVersion);
             }
-        } else {
-            entity.setMealContainer(null);
         }
+        Tag mealContainerTag = data.get(MEAL_CONTAINER);
+        ItemStack container = mealContainerTag == null ? null : ItemStackUtils.parseBukkitItem(mealContainerTag, dataVersion);
+        entity.restoreInventory(layout, items, data.getCompound(RECIPES_USED), readProgress(data), container);
+    }
+
+    static void saveLayout(CompoundTag data, CookingPotLayout layout) {
+        CompoundTag tag = new CompoundTag();
+        tag.putBoolean("default", layout.isDefault());
+        tag.putInt("input", layout.inputSlotsInternal().length);
+        tag.putInt("pending", layout.pendingOutputSlotsInternal().length);
+        tag.putInt("output", layout.outputSlotsInternal().length);
+        tag.putInt("container", layout.containerSlotsInternal().length);
+        data.put(LAYOUT, tag);
+    }
+
+    static CookingPotLayout readLayout(CompoundTag data, CookingPotLayout current) {
+        CompoundTag tag = data.getCompound(LAYOUT);
+        if (tag == null) return current;
+        if (tag.getBoolean("default")) return CookingPotLayout.DEFAULT;
+        int input = tag.getInt("input");
+        int pending = tag.getInt("pending");
+        int output = tag.getInt("output");
+        int container = tag.getInt("container");
+        if (input < 1 || pending < 1 || output < 1 || container < 0
+                || (long) input + pending + output + container > 54) {
+            return current;
+        }
+        return CookingPotLayout.custom(input, pending, output, container);
     }
 
     private void queueLoadData(CompoundTag data) {
         // Freshly deserialized/item-packed data is authoritative; discard any stale passivation snapshot.
-        this.pendingSaveData = null;
-        this.pendingLoadData = data;
+        pendingData.set(data);
         loadPendingDataIfReady();
     }
 
@@ -376,12 +378,14 @@ public final class CookingPotBlockEntityController extends BlockEntityController
         World world = getBukkitWorld();
         if (world == null) return false;
 
-        BlockPosKey posKey = posKey();
         CookingPotBlockEntity entity = CookingPotBlockBehavior.getOrCreateBlockEntity(posKey.toLocation(world));
         if (entity == null) return false;
 
         loadDataIntoEntity(entity, data);
-        if (entity.hasStoredContents()) {
+        // The tick manager only unregisters a pot once it has no contents AND no progress, as an empty pot can
+        // still be mid-cook. Registering on contents alone left a pot reloaded with progress but no ingredients
+        // out of the tick loop, freezing its progress bar until the block was interacted with.
+        if (entity.hasStoredContents() || entity.getCookingProgress() > 0) {
             if (plugin != null && plugin.getTickManager() != null) {
                 plugin.getTickManager().markActive(world, posKey, TickManager.BlockType.COOKING_POT);
             }
@@ -390,19 +394,24 @@ public final class CookingPotBlockEntityController extends BlockEntityController
         return true;
     }
 
-    private CookingPotBlockEntity getOrCreateEntity() {
-        World world = getBukkitWorld();
-        if (world == null) return null;
-        return CookingPotBlockBehavior.getOrCreateBlockEntity(posKey().toLocation(world));
-    }
-
-    private BlockPosKey posKey() {
-        BlockPosKey key = cachedPosKey;
-        if (key == null) cachedPosKey = key = new BlockPosKey(blockEntity.pos);
-        return key;
-    }
-
     void refreshFromEntity(CookingPotBlockEntity entity) {
+        synchronized (entity.getLock()) {
+            refreshLocked(entity);
+        }
+    }
+
+    private void refreshLocked(CookingPotBlockEntity entity) {
+        if (shadowOwner != entity) {
+            clearDirtySlots();
+            shadowOwner = entity;
+        }
+        if (!this.layout.equals(entity.getLayout())) {
+            Arrays.fill(this.items, Item.empty());
+            Arrays.fill(this.entityBaseline, null);
+            Arrays.fill(this.nonCeOriginal, null);
+            clearDirtySlots();
+            return;
+        }
         boolean hasDirtySlots = hasDirtySlots();
         for (int i = 0; i < this.items.length; i++) {
             if (hasDirtySlots && (this.allSlotsDirty || this.dirtySlots[i])) {
@@ -422,8 +431,7 @@ public final class CookingPotBlockEntityController extends BlockEntityController
             this.entityBaseline[i] = entitySlot;
         }
         if (!hasDirtySlots) {
-            this.cookingProgress = entity.getCookingProgress();
-            this.cookingDuration = entity.getCookingDuration();
+            this.progress = entity.progressSnapshot();
             this.mealContainer = entity.getMealContainer();
         }
     }
@@ -445,52 +453,40 @@ public final class CookingPotBlockEntityController extends BlockEntityController
     }
 
     private CompoundTag saveSnapshotData() {
-        CompoundTag data = new CompoundTag();
-        data.putInt(DATA_VERSION, VersionHelper.WORLD_VERSION);
-
-        ItemStack[] bukkitItems = new ItemStack[this.items.length];
-        for (int i = 0; i < this.items.length; i++) {
-            bukkitItems[i] = nonCeOriginal[i] != null ? adjustCount(nonCeOriginal[i], this.items[i])
-                    : asBukkitStack(this.items[i]);
-        }
-        data.put(ITEMS, ItemStackUtils.saveBukkitItemsAsListTag(bukkitItems));
-
-        data.putInt(COOKING_PROGRESS, this.cookingProgress);
-        data.putInt(COOKING_DURATION, this.cookingDuration);
-        if (this.mealContainer != null && !this.mealContainer.getType().isAir()) {
-            Tag mealContainerTag = ItemUtils.saveBukkitItemAsTag(this.mealContainer);
-            if (mealContainerTag != null) {
-                data.put(MEAL_CONTAINER, mealContainerTag);
-            }
-        }
-        return data;
+        ItemStack[] bukkitItems = new ItemStack[items.length];
+        for (int i = 0; i < items.length; i++) bukkitItems[i] = toBukkitPreserving(i);
+        return encode(new Snapshot(layout, bukkitItems, null, progress, mealContainer));
     }
 
     private CookingPotBlockEntity getEntityIfLoaded() {
         World world = getBukkitWorld();
         if (world == null) return null;
-        return CookingPotBlockBehavior.getBlockEntity(world, posKey());
+        return CookingPotBlockBehavior.getBlockEntity(world, posKey);
     }
 
     private void writeToEntity() {
-        CookingPotBlockEntity entity = getOrCreateEntity();
+        CookingPotBlockEntity entity = shadowOwner;
+        if (entity == null) return;
         World world = getBukkitWorld();
-        if (entity == null || world == null) return;
+        if (world == null) return;
 
         synchronized (entity.getLock()) {
+            if (entity != shadowOwner || CookingPotBlockBehavior.getBlockEntity(world, posKey) != entity) return;
+            if (!this.layout.equals(entity.getLayout())) {
+                refreshFromEntity(entity);
+                return;
+            }
             for (int i = 0; i < this.items.length; i++) {
+                if (entity.isOutputReserved(i)) continue;
                 boolean slotDirty = this.allSlotsDirty || this.dirtySlots[i];
                 ItemStack entityNow = entity.getInventorySlot(i);
                 // Non-dirty slot with no local change: nothing to write.
                 if (!slotDirty && itemStacksEqual(toBukkitPreserving(i), entityNow)) {
                     continue;
                 }
-                // A local change is pending: a hopper setItem/removeItem (dirty slot) or a hopper in-place
-                // grow (non-dirty, grows getItem without marking dirty). Commit it, but never clobber a
-                // concurrent entity write. The shadow was read from the entity at refreshFromEntity (recorded
-                // in entityBaseline); if the live entity no longer equals that baseline, another region's GUI
-                // viewer wrote this slot under the entity lock — adopt the entity's current value instead of
-                // overwriting it with a stale shadow, which would duplicate extracts or lose inserts.
+                // A local change is pending: a hopper setItem/removeItem (dirty slot) or a hopper in-place grow
+                // (non-dirty, grows getItem without marking dirty). Commit it, but never clobber a concurrent entity
+                // write.
                 if (!itemStacksEqual(this.entityBaseline[i], entityNow)) {
                     if (isEmptyBukkitSlot(entityNow)) {
                         this.items[i] = Item.empty();
@@ -503,15 +499,15 @@ public final class CookingPotBlockEntityController extends BlockEntityController
                     }
                     continue;
                 }
-                entity.setInventorySlot(i, toBukkitPreserving(i));
+                entity.setInventorySlotInternal(i, toBukkitPreserving(i));
             }
             clearDirtySlots();
         }
         entity.tryMovePendingToOutput();
         refreshFromEntity(entity);
 
-        if (plugin != null && plugin.getTickManager() != null) {
-            plugin.getTickManager().markActive(world, posKey(), TickManager.BlockType.COOKING_POT);
+        if (plugin != null && plugin.getTickManager() != null && entity.hasStoredContents()) {
+            plugin.getTickManager().markActive(world, posKey, TickManager.BlockType.COOKING_POT);
         }
 
         CustomBlockUtils.markBlockEntityDirty(this.blockEntity);
@@ -716,41 +712,31 @@ public final class CookingPotBlockEntityController extends BlockEntityController
 
     @Override
     public Item removeItem(int slot, int count) {
-        if (!isValidSlot(slot) || count <= 0) {
-            return Item.empty();
-        }
-        Item item = getItem(slot);
-        if (item == null || item.isEmpty()) {
-            return Item.empty();
-        }
-
+        if (!isValidSlot(slot) || count <= 0) return Item.empty();
+        CookingPotBlockEntity entity = shadowOwner;
+        if (entity == null) return Item.empty();
         Item result;
-        if (item.count() <= count) {
-            result = item;
-            this.items[slot] = Item.empty();
-        } else {
-            result = item.copyWithCount(count);
-            item.shrink(count);
+        synchronized (entity.getLock()) {
+            Item item = items[slot];
+            if (entity != shadowOwner || getEntityIfLoaded() != entity
+                    || !layout.equals(entity.getLayout()) || dirtySlots[slot]
+                    || item == null || item.isEmpty()) return Item.empty();
+            int amount = Math.min(item.count(), count);
+            result = item.copyWithCount(amount);
+            if (!entity.removeForAutomation(slot, entityBaseline[slot], asBukkitStack(item), amount)) {
+                refreshLocked(entity);
+                return Item.empty();
+            }
+            refreshLocked(entity);
         }
-        markDirty(slot);
-        this.setChanged();
+        // A hopper may put the item back before setChanged confirms the transfer.
+        entity.syncWorldlyContainer();
         return result;
     }
 
     @Override
     public Item removeItemNoUpdate(int slot) {
-        if (!isValidSlot(slot)) {
-            return Item.empty();
-        }
-        Item item = getItem(slot);
-        if (item == null || item.isEmpty()) {
-            return Item.empty();
-        }
-
-        this.items[slot] = Item.empty();
-        markDirty(slot);
-        this.setChanged();
-        return item;
+        return removeItem(slot, Integer.MAX_VALUE);
     }
 
     @Override
@@ -759,9 +745,9 @@ public final class CookingPotBlockEntityController extends BlockEntityController
             return;
         }
         this.items[slot] = normalize(item);
-        if (this.items[slot].isEmpty()) {
-            this.nonCeOriginal[slot] = null;
-        }
+        // A third-party/automation write must not keep the previous non-CE stack as the write-back template:
+        // toBukkitPreserving would otherwise return the old item for a different item in this slot.
+        refreshNonCeOriginal(slot);
         if (!this.items[slot].isEmpty()) {
             int cappedStackSize = Math.min(this.maxStackSize, this.items[slot].maxStackSize());
             if (this.items[slot].count() > cappedStackSize) {
@@ -769,6 +755,15 @@ public final class CookingPotBlockEntityController extends BlockEntityController
             }
         }
         markDirty(slot);
+    }
+
+    private void refreshNonCeOriginal(int slot) {
+        if (this.items[slot].isEmpty()) {
+            this.nonCeOriginal[slot] = null;
+            return;
+        }
+        ItemStack bukkit = asBukkitStack(this.items[slot]);
+        this.nonCeOriginal[slot] = bukkit == null || ItemUtils.isCustomItem(bukkit) ? null : bukkit.clone();
     }
 
     @Override
@@ -811,8 +806,7 @@ public final class CookingPotBlockEntityController extends BlockEntityController
         Arrays.fill(this.items, Item.empty());
         Arrays.fill(this.nonCeOriginal, null);
         this.mealContainer = null;
-        this.cookingProgress = 0;
-        this.cookingDuration = 200;
+        this.progress = new CookingPotBlockEntity.Progress(null, null, 0, 200);
         this.allSlotsDirty = true;
         Arrays.fill(this.dirtySlots, true);
         setChanged();
@@ -869,7 +863,12 @@ public final class CookingPotBlockEntityController extends BlockEntityController
 
     @Override
     public boolean canTakeItem(Object into, int slot, Item item) {
-        return layout.isOutputSlot(slot);
+        return layout.isOutputSlot(slot) && !reserved(slot);
+    }
+
+    private boolean reserved(int slot) {
+        CookingPotBlockEntity entity = shadowOwner;
+        return entity != null && entity.isOutputReserved(slot);
     }
 
     @Override
@@ -896,7 +895,7 @@ public final class CookingPotBlockEntityController extends BlockEntityController
 
     @Override
     public boolean canTakeItemThroughFace(int slot, Item stack, Direction direction) {
-        return direction == Direction.DOWN && layout.isOutputSlot(slot);
+        return direction == Direction.DOWN && layout.isOutputSlot(slot) && !reserved(slot);
     }
 
     private boolean isValidSlot(int slot) {

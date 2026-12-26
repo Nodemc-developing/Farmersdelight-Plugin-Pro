@@ -65,6 +65,8 @@ public final class FarmersDelightApi {
             "item-displays",
             // Folia-safe scheduling helpers (runAtLocation / runLaterAtLocation / runRepeating).
             "scheduler",
+            "region-task-settlement",
+            "item-delivery-receipts",
             // Custom buff registry + the buff bossbar render channels.
             "buffs",
             // com.huidu.farmersdelight.api.block: station identification and read-only snapshots.
@@ -877,11 +879,37 @@ public final class FarmersDelightApi {
     }
 
     public void runLaterAtLocation(Location location, Runnable task, long delayTicks) {
+        tryRunLaterAtLocation(location, task, delayTicks, null);
+    }
+
+    /**
+     * Schedules work on the location's owner. Requires the region-task-settlement feature.
+     * If FarmersDelight cannot schedule the task or shuts down before it starts, the optional retirement
+     * callback runs in place of the task. The callback may run inline or on a different thread and must
+     * use only detached data. True means the scheduler accepted the task, which may still be retired.
+     */
+    public boolean tryRunLaterAtLocation(Location location, Runnable task, long delayTicks, Runnable retired) {
         FarmersDelightPlugin plugin = PluginAccess.pluginOrNull();
-        if (plugin == null || task == null) {
-            return;
+        if (plugin == null) {
+            if (retired != null) {
+                retired.run();
+            }
+            return false;
         }
-        plugin.scheduler().runLaterAt(location, task, delayTicks);
+        com.huidu.farmersdelight.util.scheduler.SchedulerAdapter scheduler;
+        try {
+            scheduler = plugin.scheduler();
+        } catch (IllegalStateException unavailable) {
+            if (retired != null) {
+                retired.run();
+            }
+            return false;
+        }
+        if (scheduler == null) {
+            if (retired != null) retired.run();
+            return false;
+        }
+        return scheduler.tryRunLaterAt(location, task, delayTicks, retired);
     }
 
     public ApiTask runRepeating(Runnable task, long delayTicks, long periodTicks) {

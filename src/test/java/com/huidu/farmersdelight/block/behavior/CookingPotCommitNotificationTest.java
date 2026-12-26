@@ -17,7 +17,7 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -66,7 +66,7 @@ class CookingPotCommitNotificationTest {
 
     @Test void servingConsumesOnlyContainersForPortionsThatFitAndPreservesThePendingRemainder() throws Exception {
         CountingPot pot = pot(new Stack(Material.BREAD, 4), true);
-        pot.setInventorySlot(OUTPUT, new Stack(Material.BREAD, 62));
+        pot.setInventorySlotInternal(OUTPUT, new Stack(Material.BREAD, 62));
         pot.setInventorySlot(CONTAINER, new Stack(Material.BOWL, 3));
         pot.notifications.clear();
         assertTrue(pot.finishCooking(null, null));
@@ -76,8 +76,8 @@ class CookingPotCommitNotificationTest {
 
     @Test void aFullOutputAndPendingBufferNeverDebitInputAndStillPublishTheProgressBoundary() throws Exception {
         CountingPot pot = pot(new Stack(Material.BREAD, 1), false);
-        pot.setInventorySlot(OUTPUT, new Stack(Material.BREAD, 64));
-        pot.setInventorySlot(PENDING, new Stack(Material.BREAD, 64));
+        pot.setInventorySlotInternal(OUTPUT, new Stack(Material.BREAD, 64));
+        pot.setInventorySlotInternal(PENDING, new Stack(Material.BREAD, 64));
         pot.setCookingProgress(12); pot.notifications.clear();
         assertFalse(pot.finishCooking(null, null));
         assertEquals(List.of(new Observation(16, 64, 64, 0, 20, false, true, true)), pot.notifications);
@@ -86,7 +86,7 @@ class CookingPotCommitNotificationTest {
 
     @Test void blockedServingRetainsTheWholeNewMealInTheBufferWithOneIngredientDebit() throws Exception {
         CountingPot pot = pot(new Stack(Material.BREAD, 3), false);
-        pot.setInventorySlot(OUTPUT, new Stack(Material.STONE, 64)); pot.notifications.clear();
+        pot.setInventorySlotInternal(OUTPUT, new Stack(Material.STONE, 64)); pot.notifications.clear();
         assertTrue(pot.finishCooking(null, null));
         assertEquals(1, pot.notifications.size());
         assertEquals(15, amount(pot, INPUT)); assertEquals(64, amount(pot, OUTPUT)); assertEquals(3, amount(pot, PENDING));
@@ -102,7 +102,7 @@ class CookingPotCommitNotificationTest {
 
     @Test void publicServingNotifiesImmediatelyOnlyWhenItActuallyChangesTheBatch() throws Exception {
         CountingPot pot = new CountingPot();
-        pot.setInventorySlot(PENDING, new Stack(Material.BREAD, 3));
+        pot.setInventorySlotInternal(PENDING, new Stack(Material.BREAD, 3));
         pot.setInventorySlot(CONTAINER, new Stack(Material.BOWL, 2));
         mealContainer(pot).set(new Stack(Material.BOWL, 1)); pot.notifications.clear();
         pot.tryMovePendingToOutput();
@@ -129,8 +129,13 @@ class CookingPotCommitNotificationTest {
 
     @Test void aFailureAfterStoringBeforeServingStillMarksThePendingMealDirty() throws Exception {
         RuntimeException primary = new IllegalStateException("serving snapshot failed");
-        Stack result = new Stack(Material.BREAD, 2, new AtomicInteger(), 5, primary);
+        var target = new AtomicReference<CountingPot>();
+        Stack result = new Stack(Material.BREAD, 2, () -> {
+            CountingPot pot = target.get();
+            return pot != null && pot.hasPendingOutput() && target.compareAndSet(pot, null);
+        }, primary);
         CountingPot pot = pot(result, false);
+        target.set(pot);
         assertSame(primary, assertThrows(IllegalStateException.class, () -> pot.finishCooking(null, null)));
         assertEquals(List.of(new Observation(16, 0, 2, 0, 20, false, true, true)), pot.notifications);
         assertEquals(0, pot.handler.applications);
@@ -203,20 +208,21 @@ class CookingPotCommitNotificationTest {
             assertTrue(Thread.holdsLock(pot.getLock()));
             return new Consumption(new int[]{1, 0, 0, 0, 0, 0}, List.of());
         }
-        @Override void consumeIngredientsInternal(Consumption consumption, World world, Location location) {
-            applications++; super.consumeIngredientsInternal(consumption, world, location);
+        @Override List<ItemStack> consumeIngredientsInternal(Consumption consumption) {
+            applications++;
+            var remainders = super.consumeIngredientsInternal(consumption);
             if (failure != null) throw failure;
+            return remainders;
         }
     }
     private static class Stack extends ItemStack {
         private final Material material;
         private int amount;
-        private final AtomicInteger copies;
-        private final int failOnCopy;
+        private final BooleanSupplier failOnCopy;
         private final RuntimeException copyFailure;
-        Stack(Material material, int amount) { this(material, amount, new AtomicInteger(), -1, null); }
-        Stack(Material material, int amount, AtomicInteger copies, int failOnCopy, RuntimeException copyFailure) {
-            super(); this.material = material; this.amount = amount; this.copies = copies;
+        Stack(Material material, int amount) { this(material, amount, () -> false, null); }
+        Stack(Material material, int amount, BooleanSupplier failOnCopy, RuntimeException copyFailure) {
+            super(); this.material = material; this.amount = amount;
             this.failOnCopy = failOnCopy; this.copyFailure = copyFailure;
         }
         @Override public Material getType() { return material; }
@@ -225,8 +231,8 @@ class CookingPotCommitNotificationTest {
         @Override public int getMaxStackSize() { return 64; }
         @Override public boolean isSimilar(ItemStack other) { return other instanceof Stack && other.getType() == material; }
         @Override public ItemStack clone() {
-            if (copies.incrementAndGet() == failOnCopy) throw copyFailure;
-            return new Stack(material, amount, copies, failOnCopy, copyFailure);
+            if (failOnCopy.getAsBoolean()) throw copyFailure;
+            return new Stack(material, amount, failOnCopy, copyFailure);
         }
     }
 }

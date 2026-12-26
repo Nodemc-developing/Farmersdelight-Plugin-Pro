@@ -23,19 +23,26 @@ public record CookingPotRecipe(String id, List<RecipeIngredient> ingredients, It
 
     public CookingPotRecipe {
         if (matchedInputs != null) matchedInputs = java.util.Map.copyOf(matchedInputs);
+        ingredients = ingredients == null ? List.of() : List.copyOf(ingredients);
+        container = cloneOrNull(container);
+        result = cloneOrNull(result);
     }
 
     public boolean isFuzzy() { return fuzzy != null; }
+
+    @Override public ItemStack result() { return cloneOrNull(result); }
+    @Override public ItemStack container() { return cloneOrNull(container); }
+
     public String getId() {
         return id;
     }
 
     public List<RecipeIngredient> getIngredients() {
-        return ingredients;
+        return List.copyOf(ingredients);
     }
 
     public ItemStack getContainer() {
-        return container;
+        return cloneOrNull(container);
     }
 
     public boolean getNeedsContainer() {
@@ -43,7 +50,7 @@ public record CookingPotRecipe(String id, List<RecipeIngredient> ingredients, It
     }
 
     public ItemStack getResult() {
-        return result;
+        return cloneOrNull(result);
     }
 
     public float getExperience() {
@@ -61,5 +68,9 @@ public record CookingPotRecipe(String id, List<RecipeIngredient> ingredients, It
     public int getPriority() {
         return priority;
     }
-}
 
+    private static ItemStack cloneOrNull(ItemStack stack) {
+        return stack == null ? null : stack.clone();
+    }
+}
+

@@ -1,8 +1,11 @@
 package com.huidu.farmersdelight.listener;
 
 import com.huidu.farmersdelight.FarmersDelightPlugin;
+import com.huidu.farmersdelight.storage.PackedCookingPotItem;
+import com.huidu.farmersdelight.storage.StationDropRecovery;
+import net.momirealms.craftengine.bukkit.util.ItemStackUtils;
+import org.bukkit.entity.Player;
 import com.huidu.farmersdelight.api.FarmersDelightApi;
-import com.huidu.farmersdelight.api.text.FarmersDelightText;
 import com.huidu.farmersdelight.block.behavior.CookingPotBlockBehavior;
 import com.huidu.farmersdelight.block.behavior.CookingPotBlockEntity;
 import com.huidu.farmersdelight.block.behavior.CookingPotBlockEntityController;
@@ -15,20 +18,10 @@ import com.huidu.farmersdelight.util.BlockPosKey;
 import com.huidu.farmersdelight.util.Constants;
 import com.huidu.farmersdelight.util.CustomBlockUtils;
 import com.huidu.farmersdelight.util.ItemUtils;
-import com.huidu.farmersdelight.util.PresentationUtils;
-import com.huidu.farmersdelight.util.Text;
 import com.huidu.farmersdelight.util.compat.ProtectionCompat;
-import com.huidu.farmersdelight.api.util.TooltipUtils;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.NamedTextColor;
-import net.kyori.adventure.text.format.TextDecoration;
-import net.momirealms.craftengine.bukkit.api.BukkitAdaptor;
-import net.momirealms.craftengine.bukkit.item.BukkitItemManager;
 import net.momirealms.craftengine.bukkit.api.event.CustomBlockBreakEvent;
 import net.momirealms.craftengine.core.block.ImmutableBlockState;
 import net.momirealms.craftengine.core.item.Item;
-import net.momirealms.craftengine.core.item.component.DataComponentKeys;
-import net.momirealms.craftengine.core.world.WorldPosition;
 import net.momirealms.craftengine.core.world.BlockPos;
 import net.momirealms.craftengine.libraries.nbt.CompoundTag;
 import org.bukkit.GameMode;
@@ -43,7 +36,6 @@ import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.entity.ItemSpawnEvent;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ItemMeta;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -74,12 +66,21 @@ public class BlockBreakListener implements Listener {
     public void onBlockBreak(BlockBreakEvent event) {
         Block block = event.getBlock();
         ImmutableBlockState state = CustomBlockUtils.getState(block);
-        // Deliberate: an operator breaking a Farmersdelight-Plugin-Pro workstation is allowed through even when another
+        // ProtectionCompat.isOp()/canBreak read the player's world/position, which is a cross-region read if the
+        // breaker is on the far side of a Folia region border. Do the ownership check first; a protected block
+        // is failed closed, while the block-owned cleanup below still runs for unprotected blocks.
+        Player breaker = event.getPlayer();
+        boolean owned = owns(breaker);
+        if (!owned && isProtectedBlock(state)) {
+            event.setCancelled(true);
+            return;
+        }
+        // Deliberate: an operator breaking a FarmersDelight workstation is allowed through even when another
         // plugin cancelled the event, so a mis-configured region flag or claim cannot lock operators out of
         // their own blocks. ProtectionCompat.canBreak answers true for operators by design.
-        if (event.isCancelled() && event.getPlayer().isOp()
+        if (owned && event.isCancelled() && breaker != null && breaker.isOp()
                 && isProtectedBlock(state)
-                && ProtectionCompat.canBreak(event.getPlayer(), block, featureFor(state))) {
+                && ProtectionCompat.canBreak(breaker, block, featureFor(state))) {
             event.setCancelled(false);
         }
         if (event.isCancelled()) {
@@ -90,8 +91,8 @@ public class BlockBreakListener implements Listener {
         plugin.getStoveManager()
                 .invalidateBlockedAboveCache(block.getLocation().add(0, -1, 0));
         syncTraysAroundSupportChange(block);
-        if (isProtectedBlock(state)
-                && !ProtectionCompat.canBreak(event.getPlayer(), block, featureFor(state))) {
+        if (owned && isProtectedBlock(state)
+                && !ProtectionCompat.canBreak(breaker, block, featureFor(state))) {
             event.setCancelled(true);
             return;
         }
@@ -104,9 +105,17 @@ public class BlockBreakListener implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
     public void onCustomBlockBreak(CustomBlockBreakEvent event) {
         ImmutableBlockState state = event.blockState();
-        if (event.isCancelled() && event.getPlayer().isOp()
+        Player breaker = event.getPlayer();
+        boolean owned = owns(breaker);
+        // Same rule as onBlockBreak: never let ProtectionCompat read a foreign-region player. A protected
+        // workstation is failed closed; an unprotected one still uses the block-owned cleanup path.
+        if (!owned && isProtectedBlock(state)) {
+            event.setCancelled(true);
+            return;
+        }
+        if (owned && event.isCancelled() && breaker != null && breaker.isOp()
                 && isProtectedBlock(state)
-                && ProtectionCompat.canBreak(event.getPlayer(), event.bukkitBlock(), featureFor(state))) {
+                && ProtectionCompat.canBreak(breaker, event.bukkitBlock(), featureFor(state))) {
             event.setCancelled(false);
         }
         if (event.isCancelled()) {
@@ -117,26 +126,39 @@ public class BlockBreakListener implements Listener {
         syncTraysAroundSupportChange(event.bukkitBlock());
         // Resolve the block state once and reuse it across the managed-type checks and cleanup, avoiding
         // the repeated lookups the per-call event.blockState() would otherwise perform.
-        if (isProtectedBlock(state)
-                && !ProtectionCompat.canBreak(event.getPlayer(), event.bukkitBlock(), featureFor(state))) {
+        if (owned && isProtectedBlock(state)
+                && !ProtectionCompat.canBreak(breaker, event.bukkitBlock(), featureFor(state))) {
             event.setCancelled(true);
             return;
         }
         if (!isManagedInteractiveBlock(state)) {
             return;
         }
+        if (!owned) {
+            event.setCancelled(true);
+            return;
+        }
+        cleanupManagedBreak(event, state, breaker != null && breaker.getGameMode() == GameMode.CREATIVE);
+    }
+
+    private boolean owns(Player player) {
+        return player != null && plugin.scheduler() != null && plugin.scheduler().isOwnedByCurrentRegion(player);
+    }
+
+    private void cleanupManagedBreak(CustomBlockBreakEvent event, ImmutableBlockState state, boolean creative) {
+        boolean platformDrops = event.dropItems();
         if (isCookingPotBlock(state)) {
-            boolean shouldDropItems = event.dropItems() && event.getPlayer().getGameMode() != GameMode.CREATIVE;
+            boolean shouldDropItems = platformDrops && !creative;
             event.setDropItems(false);
             boolean preserveContents = plugin.isCookingPotPackContentsOnBreak();
             cleanupBlockAt(event.bukkitBlock(), state, preserveContents, shouldDropItems);
             return;
         }
         if (!isSkilletBlock(state)) {
-            cleanupBlockAt(event.bukkitBlock(), state, false, event.dropItems());
+            cleanupBlockAt(event.bukkitBlock(), state, false, platformDrops);
             return;
         }
-        boolean shouldDropItems = event.dropItems() && event.getPlayer().getGameMode() != GameMode.CREATIVE;
+        boolean shouldDropItems = platformDrops && !creative;
         event.setDropItems(false);
         cleanupBlockAt(event.bukkitBlock(), state, false, shouldDropItems);
     }
@@ -174,7 +196,7 @@ public class BlockBreakListener implements Listener {
         return null;
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockExplode(BlockExplodeEvent event) {
         for (var block : event.blockList()) {
             syncTraysAroundSupportChange(block);
@@ -182,7 +204,7 @@ public class BlockBreakListener implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onEntityExplode(EntityExplodeEvent event) {
         for (var block : event.blockList()) {
             syncTraysAroundSupportChange(block);
@@ -224,7 +246,8 @@ public class BlockBreakListener implements Listener {
         cleanupStove(blockLocation, dropLocation, shouldDropItems);
     }
 
-    private void cleanupCookingPot(BlockPos pos, World world, Location dropLocation, ImmutableBlockState state, boolean preserveContents, boolean shouldDropItems, boolean explosion) {
+    private void cleanupCookingPot(BlockPos pos, World world, Location dropLocation, ImmutableBlockState state,
+                                   boolean preserveContents, boolean shouldDropItems, boolean explosion) {
         // Force-close any open viewers of this pot BEFORE dropping/removing. This runs inside the
         // CustomBlockBreakEvent (and explosion) path, which removes the block entity below; the removal-lifecycle
         // close (CookingPotBlockBehavior.handleStateRemoval) would then early-return on the now-null entity and
@@ -243,12 +266,14 @@ public class BlockBreakListener implements Listener {
             // On explosion the block's own loot table drops the pot item (like vanilla / the keg); only the
             // player-break path (where that loot is suppressed via setDropItems(false)) drops it manually.
             if (shouldDropItems && !explosion) {
-                dropCookingPotBaseItem(world, dropLocation, state, null);
+                dropCookingPotBaseItem(dropLocation, state, null, true);
             }
             CookingPotBlockBehavior.removeBlockEntity(world, pos);
             return;
         }
 
+        // Settle before packing so a recovered pot cannot award the same recipes again.
+        entity.dropUsedRecipeExperience(dropLocation);
         if (shouldDropItems) {
             if (explosion) {
                 // The loot table drops the pot item on explosion (with its survives_explosion roll, like the
@@ -256,98 +281,99 @@ public class BlockBreakListener implements Listener {
                 // here would drop it deterministically instead. The loot cannot carry the pending meal — it is
                 // plugin-side block entity data — so it is parked for the spawned item (see onItemSpawn) while
                 // the rest of the contents, which the loot table never holds, is spilled.
-                parkExplodedMeal(world, pos, dropLocation, state, entity);
-                dropCookingPotContents(world, dropLocation, entity);
+                try {
+                    parkExplodedMeal(world, pos, dropLocation, state, entity);
+                } catch (Exception | LinkageError failure) {
+                    reportPotPackFailure(dropLocation.getWorld(), dropLocation, failure);
+                    archivePending(dropLocation, entity);
+                }
+                dropCookingPotContents(dropLocation, entity);
             } else if (preserveContents) {
-                dropCookingPotBaseItem(world, dropLocation, state, entity);
+                if (!dropCookingPotBaseItem(dropLocation, state, entity, true)) {
+                    archivePending(dropLocation, entity);
+                    // Packing failed: the helper dropped the plain pot item, salvage the contents too before
+                    // the block entity is removed.
+                    dropCookingPotContents(dropLocation, entity);
+                }
             } else {
                 // Contents are scattered, but the pending meal is not: it was already paid for with the
                 // ingredients and has not consumed its serving container, so it is packed into the pot item
-                // (like the mod does in every path) instead of being deleted or spilled without its bowl.
-                dropCookingPotBaseItem(world, dropLocation, state, entity, false);
-                dropCookingPotContents(world, dropLocation, entity);
+                // instead of being deleted or spilled without its serving container.
+                if (!dropCookingPotBaseItem(dropLocation, state, entity, false)) {
+                    archivePending(dropLocation, entity);
+                }
+                dropCookingPotContents(dropLocation, entity);
             }
         }
         CookingPotBlockBehavior.removeBlockEntity(world, pos);
     }
 
-    private void dropCookingPotBaseItem(World world, Location dropLocation, ImmutableBlockState state, CookingPotBlockEntity entity) {
-        dropCookingPotBaseItem(world, dropLocation, state, entity, true);
-    }
-
     /**
      * @param packAll true packs the whole pot (contents, progress, container); false packs only the pending
      *                meal plus the container it still owes, for the path that scatters the other slots.
+     * @return true when the item was dropped with its packed data; false when packing failed and only the
+     *         plain pot item was dropped, so the caller must salvage the entity contents.
      */
-    private void dropCookingPotBaseItem(World world, Location dropLocation, ImmutableBlockState state,
-                                        CookingPotBlockEntity entity, boolean packAll) {
+    private boolean dropCookingPotBaseItem(Location dropLocation, ImmutableBlockState state,
+                                           CookingPotBlockEntity entity, boolean packAll) {
         String itemId = CustomBlockUtils.getId(state);
         ItemStack potItem = ItemUtils.createItem(itemId != null ? itemId : Constants.BLOCK_COOKING_POT);
         if (potItem == null || potItem.getType().isAir()) {
-            return;
+            return false;
         }
         potItem.setAmount(1);
         if (entity == null || !entity.hasStoredContents()) {
-            world.dropItemNaturally(dropLocation, potItem);
-            return;
+            StationDropRecovery.deliver(plugin, dropLocation, List.of(potItem));
+            return true;
         }
 
         CookingPotBlockBehavior behavior = state != null
                 ? CustomBlockUtils.getBehavior(state, CookingPotBlockBehavior.class)
                 : CookingPotBlockBehavior.getBlockBehavior(dropLocation);
         if (behavior == null) {
-            world.dropItemNaturally(dropLocation, potItem);
-            return;
+            StationDropRecovery.deliver(plugin, dropLocation, List.of(potItem));
+            return false;
         }
 
-        // Display the stored meal's name + serving count as tooltip, and a fill bar scaled to the count.
-        // Server-side can only drive vanilla's green->red durability bar, so the level matches but the
-        // colour is the vanilla gradient (a true blue bar would require a client mod).
-        // The line has to describe what the item actually carries: the full pack holds every slot, so it can
-        // fall back to the output slot when no meal is waiting, while the partial pack holds the pending meal
-        // only. The mod's tooltip reads its meal-display slot (index 6 — this plugin's pending slot) and never
-        // the output slot.
+        // Display the stored meal's name, serving count and a fill bar scaled to the count. Server-side can only
+        // drive vanilla's green->red durability bar, so the colour is the vanilla gradient.
+        // The line describes what the item carries: the full pack falls back to the output slot when no meal is
+        // waiting, while the partial pack reads the pending meal slot (index 6) only.
         ItemStack meal = packAll ? entity.getPackedMealDisplayItem() : entity.getPendingOutputItem();
 
-        Item wrapped = packMealInto(potItem, behavior, packAll
-                ? CookingPotBlockEntityController.saveData(entity)
-                : CookingPotBlockEntityController.savePendingMealData(entity), meal);
-        net.momirealms.craftengine.core.world.World ceWorld = BukkitAdaptor.adapt(world);
-        ceWorld.dropItemNaturally(new WorldPosition(ceWorld, dropLocation.getX(), dropLocation.getY(), dropLocation.getZ()), wrapped);
+        Item wrapped;
+        try {
+            wrapped = PackedCookingPotItem.pack(potItem, behavior.getCustomDataKey(), packAll
+                    ? CookingPotBlockEntityController.saveData(entity)
+                    : CookingPotBlockEntityController.savePendingMealData(entity), meal);
+        } catch (Exception | LinkageError failure) {
+            // Do not let a serialization failure abort the break cleanup: drop the plain pot first, then let
+            // the caller spill the entity contents instead of deleting them with the block entity.
+            reportPotPackFailure(dropLocation.getWorld(), dropLocation, failure);
+            StationDropRecovery.deliver(plugin, dropLocation, List.of(potItem));
+            return false;
+        }
+        ItemStack packed = ItemStackUtils.getBukkitStack(wrapped.minecraftItem());
+        if (packed == null || packed.isEmpty()) return false;
+        StationDropRecovery.deliver(plugin, dropLocation, List.of(packed));
+        return true;
+    }
+
+    private void archivePending(Location at, CookingPotBlockEntity entity) {
+        if (entity.hasPendingOutput()) {
+            StationDropRecovery.archivePot(plugin, at, CookingPotBlockEntityController.savePendingMealData(entity));
+        }
+    }
+
+    private void reportPotPackFailure(World world, Location dropLocation, Throwable failure) {
+        plugin.getLogger().warning("Could not pack a cooking pot at " + world.getName() + " "
+                + dropLocation.getBlockX() + "," + dropLocation.getBlockY() + "," + dropLocation.getBlockZ()
+                + "; dropping its contents instead: " + failure.getMessage());
     }
 
     /**
-     * Writes the packed meal data, tooltip lore and fill bar into a pot item, returning the CraftEngine view
-     * that owns them (the same view the drop paths hand to CraftEngine).
-     */
-    private Item packMealInto(ItemStack potItem, CookingPotBlockBehavior behavior, CompoundTag packedData, ItemStack meal) {
-        boolean hasMeal = meal != null && !meal.getType().isAir();
-        if (hasMeal) {
-            applyMealLore(potItem, meal);
-        }
-        Item wrapped = BukkitItemManager.instance().wrap(potItem);
-        CompoundTag customData = CustomBlockUtils.getComponentCompound(wrapped, DataComponentKeys.CUSTOM_DATA);
-        if (customData == null) {
-            customData = new CompoundTag();
-        }
-        customData.put(behavior.getCustomDataKey(), packedData);
-        wrapped.setSparrowTagComponent(DataComponentKeys.CUSTOM_DATA, customData);
-        if (hasMeal) {
-            // max_damage = 64, damage = 64 - servings (clamped >=1 so a full meal still shows a near-full bar;
-            // vanilla hides the bar at damage 0). Bar width then scales with the meal count.
-            int servings = Math.max(1, Math.min(64, meal.getAmount()));
-            wrapped.maxDamage(64);
-            wrapped.damage(Math.max(1, 64 - servings));
-            TooltipUtils.hideDurabilityLine(wrapped);
-        }
-        return wrapped;
-    }
-
-    /**
-     * Parks the pending meal of an exploded pot so the item CraftEngine's loot table spawns for it can pick it
-     * up. The drop appears during this same tick at the pot's own position, so the entry is consumed by
-     * {@link #onItemSpawn} and expires one tick later if no matching item appeared — an explosion that consumed
-     * the pot item loses the meal, exactly as in the mod.
+     * Parks an exploded pot meal until its item drop spawns at the pot position in the same tick.
+     * onItemSpawn consumes the entry; unmatched entries expire after one tick.
      */
     private void parkExplodedMeal(World world, BlockPos pos, Location dropLocation, ImmutableBlockState state,
                                   CookingPotBlockEntity entity) {
@@ -359,14 +385,19 @@ public class BlockBreakListener implements Listener {
                 ? CustomBlockUtils.getBehavior(state, CookingPotBlockBehavior.class)
                 : CookingPotBlockBehavior.getBlockBehavior(dropLocation);
         if (behavior == null) {
+            archivePending(dropLocation, entity);
             return;
         }
         ExplodedPotKey key = new ExplodedPotKey(world.getUID(), pos.x(), pos.y(), pos.z());
-        pendingExplodedMeals.put(key, new PendingExplodedMeal(CustomBlockUtils.getId(state), behavior,
-                CookingPotBlockEntityController.savePendingMealData(entity), meal));
-        if (plugin.scheduler() != null) {
-            plugin.scheduler().runLater(() -> pendingExplodedMeals.remove(key), 1L);
-        }
+        PendingExplodedMeal pending = new PendingExplodedMeal(CustomBlockUtils.getId(state), behavior,
+                CookingPotBlockEntityController.savePendingMealData(entity), meal);
+        pendingExplodedMeals.put(key, pending);
+        Runnable archiveUnclaimed = () -> {
+            if (pendingExplodedMeals.remove(key, pending)) {
+                StationDropRecovery.archivePot(plugin, dropLocation, pending.data());
+            }
+        };
+        plugin.scheduler().tryRunLaterAt(dropLocation, archiveUnclaimed, 1L, archiveUnclaimed);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -387,9 +418,16 @@ public class BlockBreakListener implements Listener {
         if (!isSamePotItem(spawned, pending.itemId())) {
             return;
         }
-        pendingExplodedMeals.remove(key);
-        Item updated = packMealInto(spawned, pending.behavior(), pending.data(), pending.meal());
-        event.getEntity().setItemStack(updated.minecraftItem() instanceof ItemStack stack ? stack : spawned);
+        try {
+            Item updated = PackedCookingPotItem.pack(spawned, pending.behavior().getCustomDataKey(), pending.data(), pending.meal());
+            ItemStack packed = ItemStackUtils.getBukkitStack(updated.minecraftItem());
+            if (packed != null && !packed.isEmpty()) {
+                event.getEntity().setItemStack(packed);
+                pendingExplodedMeals.remove(key, pending);
+            }
+        } catch (RuntimeException | LinkageError failure) {
+            reportPotPackFailure(event.getLocation().getWorld(), event.getLocation(), failure);
+        }
     }
 
     private static boolean isSamePotItem(ItemStack stack, String itemId) {
@@ -400,77 +438,8 @@ public class BlockBreakListener implements Listener {
         return itemId != null ? itemId.equals(customId) : customId == null;
     }
 
-    private void applyMealLore(ItemStack item, ItemStack meal) {
-        ItemMeta meta = item.getItemMeta();
-        if (meta == null) {
-            return;
-        }
-        int servings = meal.getAmount();
-        List<Component> lore = meta.hasLore() ? new ArrayList<>(meta.lore()) : new ArrayList<>();
-        // Line order and wording follow the mod's CookingPotTooltip: the servings header first, then the meal
-        // itself as its item icon followed by its name. Translatable so each viewer's client renders in its own
-        // locale; carries a server-resolved .fallback so packs without the lang entry still show readable text.
-        // Gray applied here because the lang value is plain text without color codes.
-        Component servingsLine = FarmersDelightText.translatable(
-                servings == 1
-                        ? "farmersdelight.tooltip.cooking_pot.single_serving"
-                        : "farmersdelight.tooltip.cooking_pot.many_servings",
-                servings
-        ).color(NamedTextColor.GRAY);
-        lore.add(servingsLine.decoration(TextDecoration.ITALIC, false));
-
-        // Name line: the meal name (white), prefixed with the meal's inline icon glyph when its pack registers
-        // one (configuration/meal_icons.yml). Built from an empty root so the name keeps the normal font instead
-        // of inheriting the glyph font, which would render the letters as boxes.
-        Component name = ItemUtils.getTranslatableDisplayComponentNoAnvil(meal).colorIfAbsent(NamedTextColor.WHITE);
-        String glyphId = mealGlyphId(ItemUtils.getCustomItemId(meal), ItemUtils.getVanillaMaterialItemId(meal));
-        if (glyphId == null) {
-            lore.add(name.decoration(TextDecoration.ITALIC, false));
-        } else {
-            // The <image:...> tag stays in the lore instead of being resolved to the glyph character here:
-            // characters are allocated while the pack is generated and move when an icon set changes, whereas
-            // CraftEngine replaces this tag inside the item-lore packet with the current allocation. A pot filled
-            // before an icon update therefore keeps rendering the icon its own pack declares.
-            lore.add(Component.empty()
-                    .append(Text.deserialize("<image:" + glyphId + ">").color(NamedTextColor.WHITE))
-                    .append(Component.space())
-                    .append(name)
-                    .decoration(TextDecoration.ITALIC, false));
-            // The icon is a 16px glyph inside a 9px tooltip line: it is drawn from 8px above the baseline down
-            // to 8px below it, so the empty line after it is what keeps its lower half (and the tooltip box)
-            // inside the tooltip. Dropping it clips the icon against the line below.
-            lore.add(Component.empty());
-        }
-        meta.lore(lore);
-        item.setItemMeta(meta);
-    }
-
-    /**
-     * The inline icon a meal's own pack registers for it: {@code <namespace>:meal_<item>}, with the namespace
-     * taken from the meal's CraftEngine id, so addon packs ship icons for their own meals and this plugin only
-     * resolves them. Vanilla meals have no CraftEngine id and cannot own a pack, so they use
-     * {@code farmersdelight:meal_<material>} — this plugin owns the pot tooltip and ships those icons itself
-     * (their textures are referenced from the client's own vanilla assets, not redistributed). Returns null when
-     * the meal has no usable id, which the glyph lookup treats as "no icon".
-     */
-    static String mealGlyphId(String customItemId, String vanillaItemId) {
-        if (customItemId != null && !customItemId.isEmpty()) {
-            int separator = customItemId.indexOf(':');
-            // Exactly one colon: CraftEngine ids are namespace:value. MMOItems ids are mmoitems:<TYPE>:<ID> and
-            // have no glyph, and a namespace-less id would build an invalid key.
-            if (separator <= 0 || separator != customItemId.lastIndexOf(':')
-                    || separator == customItemId.length() - 1) {
-                return null;
-            }
-            return customItemId.substring(0, separator) + ":meal_" + customItemId.substring(separator + 1);
-        }
-        if (vanillaItemId == null || !vanillaItemId.startsWith("minecraft:")) {
-            return null;
-        }
-        return "farmersdelight:meal_" + vanillaItemId.substring("minecraft:".length());
-    }
-
-    private void dropCookingPotContents(World world, Location dropLocation, CookingPotBlockEntity entity) {
+    private void dropCookingPotContents(Location dropLocation, CookingPotBlockEntity entity) {
+        List<ItemStack> contents = new ArrayList<>();
         var layout = entity.getLayout();
         ItemStack[] inventory = entity.getInventory();
         for (int slot = 0; slot < inventory.length; slot++) {
@@ -481,9 +450,10 @@ public class BlockBreakListener implements Listener {
             }
             ItemStack item = inventory[slot];
             if (item != null && !item.getType().isAir()) {
-                world.dropItemNaturally(dropLocation, item);
+                contents.add(item);
             }
         }
+        StationDropRecovery.deliver(plugin, dropLocation, contents);
     }
 
     private void cleanupSkillet(Location blockLocation, Location dropLocation, boolean shouldDropItems, boolean explosion) {
@@ -500,7 +470,7 @@ public class BlockBreakListener implements Listener {
 
         ItemStack storedItem = entity.getStoredItem();
         if (shouldDropItems && storedItem != null && !storedItem.getType().isAir()) {
-            world.dropItemNaturally(dropLocation, storedItem);
+            StationDropRecovery.deliver(plugin, dropLocation, List.of(storedItem));
         }
         entity.removeDisplayEntity();
         CuttingBoardBlockBehavior.removeBlockEntity(world, pos);

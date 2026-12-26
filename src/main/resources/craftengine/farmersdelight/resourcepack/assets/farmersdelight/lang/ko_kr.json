@@ -124,6 +124,7 @@
   "gui.editor.feedback.no_input": "레시피에 입력 아이템이 필요합니다.",
   "gui.editor.feedback.no_result": "레시피에 결과 아이템이 필요합니다.",
   "gui.editor.feedback.too_many_ingredients": "이 레시피에 %s개 재료가 있지만 %s개 슬롯만 표시됩니다; 추가 재료는 여기서 편집할 수 없습니다.",
+  "gui.editor.feedback.recipe_oversized_readonly": "This recipe has more tools or results than the editor can show. It is read-only.",
   "gui.editor.feedback.too_many_results": "이 레시피에 %s개 결과가 있지만 %s개 슬롯만 표시됩니다; 추가 결과는 여기서 편집할 수 없습니다.",
   "gui.editor.feedback.saved": "레시피 %s를 저장하고 다시 불러왔습니다.",
   "gui.editor.feedback.save_failed": "레시피 저장 실패 (콘솔 확인).",

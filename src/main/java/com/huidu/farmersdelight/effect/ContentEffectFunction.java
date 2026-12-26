@@ -17,6 +17,9 @@ import org.bukkit.Location;
 import org.bukkit.Bukkit;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
+import io.papermc.paper.registry.RegistryKey;
+import io.papermc.paper.registry.tag.TagKey;
+import java.util.Set;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerTeleportEvent;
@@ -37,6 +40,7 @@ public final class ContentEffectFunction extends AbstractConditionalFunction<Con
     private final String effect;
     private final NumberProvider increment, maximum, duration;
     private final boolean harmfulOnly;
+    private final TagKey<PotionEffectType> ignoredEffectTag;
     private final double diameter, damage;
     private final FarmersDelightPlugin plugin;
     private final ContentFunctionOwner owner;
@@ -51,6 +55,8 @@ public final class ContentEffectFunction extends AbstractConditionalFunction<Con
         maximum = config.getNumber("max_amplifier", ConstantNumberProvider.constant(4));
         duration = config.getNumber("duration", ConfigConstants.CONSTANT_ZERO);
         harmfulOnly = config.getBoolean("harmful_only", false);
+        NamespacedKey ignoredTag = NamespacedKey.fromString(config.getString("ignored_effect_tag", ""));
+        ignoredEffectTag = ignoredTag == null ? null : TagKey.create(RegistryKey.MOB_EFFECT, ignoredTag);
         diameter = config.getDouble("diameter", 16);
         damage = config.getDouble("damage", 2);
         if (!Double.isFinite(diameter) || diameter <= 0 || diameter > 128) throw new IllegalArgumentException("diameter must be in (0, 128]");
@@ -94,7 +100,7 @@ public final class ContentEffectFunction extends AbstractConditionalFunction<Con
                     if (separator >= 0) id = id.substring(separator + 1);
                     FarmersDelightAdvancements.award(player, id);
                 }
-                case REMOVE_RANDOM, REMOVE, UPGRADE -> mutateEffects(player, action, effect, inc, max, ticks, harmfulOnly);
+                case REMOVE_RANDOM, REMOVE, UPGRADE -> mutateEffects(player, action, effect, inc, max, ticks, harmfulOnly, ignoredEffectTag);
                 case CHORUS, ENDERMAN -> safeTeleport(plugin, player, TeleportOrigin.capture(player.getLocation()), plugin.configurationGeneration(), 0);
             }
         });
@@ -102,10 +108,19 @@ public final class ContentEffectFunction extends AbstractConditionalFunction<Con
 
     /** Called only by the player's owner callback. */
     static void mutateEffects(Player player, Action action, String effect, int increment, int maximum, int ticks, boolean harmfulOnly) {
+        mutateEffects(player, action, effect, increment, maximum, ticks, harmfulOnly, null);
+    }
+
+    private static void mutateEffects(Player player, Action action, String effect, int increment, int maximum,
+                                      int ticks, boolean harmfulOnly, TagKey<PotionEffectType> ignoredTag) {
         if (action == Action.REMOVE_RANDOM) {
+            var ignored = ignoredTag != null && Registry.EFFECT.hasTag(ignoredTag)
+                    ? Set.copyOf(Registry.EFFECT.getTag(ignoredTag).resolve(Registry.EFFECT)) : Set.<PotionEffectType>of();
             List<Runnable> ordinary = new ArrayList<>(), fallback = new ArrayList<>();
             for (PotionEffect present : player.getActivePotionEffects()) {
-                if (!harmfulOnly || isHarmful(present.getType().getKey().getKey()))
+                if (ignored.contains(present.getType())) continue;
+                if (!harmfulOnly || (ignoredTag == null ? isHarmful(present.getType().getKey().getKey())
+                        : present.getType().getEffectCategory() == PotionEffectType.Category.HARMFUL))
                     ordinary.add(() -> player.removePotionEffect(present.getType()));
             }
             for (CustomBuff buff : CustomBuffRegistry.activeBuffs(player)) {

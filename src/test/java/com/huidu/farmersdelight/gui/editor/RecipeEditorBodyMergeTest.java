@@ -175,4 +175,18 @@ class RecipeEditorBodyMergeTest {
         assertFalse(withoutFlags.isSet("external-overrides"));
         assertFalse(withoutFlags.getConfigurationSection("farmersdelight_recipes").isSet("addon:existing.v2"));
     }
+
+    @Test void duplicateKeysAndAliasesAreRefusedBeforeEditing() {
+        for (String text : List.of("a: {x: 1, x: 2}", "a: &a {x: 1}\nb: *a", "a: null")) {
+            assertThrows(java.io.IOException.class, () -> RecipeEditorStore.readForEdit(text));
+        }
+    }
+
+    @Test void verifiesLiteralKeysAndNestedSiblingsBeforeWriting() throws Exception {
+        var yaml = RecipeEditorStore.readForEdit("r: {addon:foo.v1: {data: [1, {chance: 0.25}]}}");
+        yaml.set("next", Map.of("station", "cooking_pot"));
+        var saved = RecipeEditorStore.readForEdit(RecipeEditorStore.verifiedOutput(yaml));
+        assertTrue(saved.getConfigurationSection("r").contains("addon:foo.v1"));
+        assertEquals("cooking_pot", saved.getConfigurationSection("next").getString("station"));
+    }
 }

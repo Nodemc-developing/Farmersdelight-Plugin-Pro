@@ -62,9 +62,27 @@ final class CraftEngineReadinessCoordinator {
 
     boolean isReady() {
         try {
-            return ItemUtils.isAnyCustomItemLoaded();
+            // A CraftEngine that is shutting down still answers "custom items are loaded" for a moment after
+            // it already unregistered them, which made a shutdown-era pass resolve every CE item to null and
+            // report the whole recipe file as broken.
+            if (isCraftEngineGone()) {
+                return false;
+            }
+            var craftEngine = plugin.getCraftEngine();
+            return craftEngine != null && !craftEngine.isEnabling() && !craftEngine.isReloading()
+                    && !craftEngine.isStopping()
+                    && ItemUtils.isAnyCustomItemLoaded();
         } catch (Exception ignored) {
             return false;
+        }
+    }
+
+    static boolean isCraftEngineGone() {
+        try {
+            return Bukkit.getPluginManager().getPlugin("CraftEngine") == null
+                    || !Bukkit.getPluginManager().isPluginEnabled("CraftEngine");
+        } catch (RuntimeException | LinkageError ignored) {
+            return true;
         }
     }
 
@@ -151,7 +169,7 @@ final class CraftEngineReadinessCoordinator {
     }
 
     void queueReloadProcessing() {
-        if (!active || !plugin.isEnabled()) {
+        if (!active || closing()) {
             return;
         }
 
@@ -184,7 +202,7 @@ final class CraftEngineReadinessCoordinator {
     }
 
     private void processReload(long generation) {
-        if (!active || generation != reloadGeneration.get()) {
+        if (!active || closing() || generation != reloadGeneration.get()) {
             return;
         }
         try {
@@ -201,7 +219,7 @@ final class CraftEngineReadinessCoordinator {
             I18n.logDetail("startup", "plugin.craftengine_reload");
             plugin.refreshAfterCraftEngineReload();
             afterRecipeCommit(plugin.requestRecipeManagerReload(), generation, reloadGeneration::get,
-                    () -> active && plugin.isEnabled(), plugin.scheduler()::run, () -> {
+                    () -> active && !closing(), plugin.scheduler()::run, () -> {
                         if (!contentWarmupCompleted.get()) refreshAdvancementsWhenReady(false);
                         warmUpWhenReady("reload");
                         indexLoadedChunkContentWhenReady();
@@ -248,7 +266,13 @@ final class CraftEngineReadinessCoordinator {
         pendingReadinessTask = plugin.scheduler().runLater(this::retryWhenReady, delay);
     }
 
+    private boolean closing() {
+        return com.huidu.farmersdelight.api.util.ShutdownGate.isClosing(plugin) || isCraftEngineGone()
+                || plugin.getCraftEngine() == null || plugin.getCraftEngine().isStopping();
+    }
+
     private void retryWhenReady() {
+        if (closing()) return;
         pendingReadinessTask = null;
         if (!active) {
             return;

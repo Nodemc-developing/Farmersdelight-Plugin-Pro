@@ -1,5 +1,6 @@
 package com.huidu.farmersdelight.tool;
 
+import com.huidu.farmersdelight.FarmersDelightPlugin;
 import com.huidu.farmersdelight.util.SoundUtils;
 import net.momirealms.craftengine.bukkit.api.CraftEngineItems;
 import net.momirealms.craftengine.core.util.Key;
@@ -22,11 +23,21 @@ import java.util.concurrent.ThreadLocalRandom;
 
 public final class ToolAttackListener implements Listener {
 
+    private final FarmersDelightPlugin plugin;
+
+    public ToolAttackListener(FarmersDelightPlugin plugin) {
+        this.plugin = plugin;
+    }
+
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
     public void onSweepAttack(EntityDamageByEntityEvent event) {
         if (event.getCause() != EntityDamageEvent.DamageCause.ENTITY_SWEEP_ATTACK) return;
         if (!(event.getDamager() instanceof Player player)) return;
-
+        // On Folia the damage event may run on the victim's region; the attacker inventory/state belongs to
+        // another region and must not be read here.
+        if (!owns(player)) {
+            return;
+        }
         ItemStack weapon = player.getInventory().getItemInMainHand();
         if (resolveToolData(weapon) != null) {
             event.setCancelled(true);
@@ -38,6 +49,16 @@ public final class ToolAttackListener implements Listener {
         if (!(event.getDamager() instanceof Player player)) return;
         if (!(event.getEntity() instanceof LivingEntity)) return;
 
+        // Sound + durability are attacker-owned state. If the event runs on the victim's region, hop to the
+        // player's scheduler instead of touching the player's inventory from a foreign region.
+        if (!owns(player)) {
+            plugin.scheduler().runForEntity(player, () -> applyAttack(player));
+            return;
+        }
+        applyAttack(player);
+    }
+
+    private void applyAttack(Player player) {
         ItemStack weapon = player.getInventory().getItemInMainHand();
         ToolData data = resolveToolData(weapon);
         if (data == null) return;
@@ -47,6 +68,10 @@ public final class ToolAttackListener implements Listener {
         if (player.getGameMode() != GameMode.CREATIVE) {
             consumeDurability(weapon, player.getLocation());
         }
+    }
+
+    private boolean owns(Player player) {
+        return plugin.scheduler() == null || plugin.scheduler().isOwnedByCurrentRegion(player);
     }
 
     private void playAttackSound(Player player, ToolData data) {

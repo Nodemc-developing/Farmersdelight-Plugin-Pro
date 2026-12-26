@@ -148,8 +148,8 @@ public final class RecipeFileLoader {
             }
             // Only when the file parsed: on the failure path below the configuration is empty, and every
             // bundled recipe would look missing.
-            if (reconcileWithBundled) {
-                reconcileWithBundledRecipes(plugin, relativePath, yaml, mergeMissing, plain);
+            if (reconcileWithBundled && mergeMissing) {
+                reconcileWithBundledRecipes(plugin, relativePath, yaml, plain);
             }
             return yaml;
         } catch (Exception e) {
@@ -158,7 +158,7 @@ public final class RecipeFileLoader {
         }
     }
 
-    private static void reconcileWithBundledRecipes(FarmersDelightPlugin plugin, String relativePath, YamlConfiguration onDisk, boolean mergeMissing, boolean plain) {
+    private static void reconcileWithBundledRecipes(FarmersDelightPlugin plugin, String relativePath, YamlConfiguration onDisk, boolean plain) {
         YamlConfiguration bundled = readBundledRecipeFile(plugin, relativePath, plain);
         if (bundled == null) {
             return;
@@ -174,9 +174,6 @@ public final class RecipeFileLoader {
             return;
         }
 
-        if (!mergeMissing) {
-            return;
-        }
 
         for (String path : missing) {
             ConfigurationSection body = bundled.getConfigurationSection(path);
@@ -194,6 +191,7 @@ public final class RecipeFileLoader {
                     "ids", summarizeIds(missing));
         } catch (IOException e) {
             I18n.logWarning("plugin.recipe_bundled_merge_failed", "file", relativePath, "error", e.getMessage());
+            throw new java.io.UncheckedIOException(e);
         }
     }
 

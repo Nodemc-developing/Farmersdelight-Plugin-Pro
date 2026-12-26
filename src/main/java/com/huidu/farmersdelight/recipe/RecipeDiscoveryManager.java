@@ -125,7 +125,8 @@ public final class RecipeDiscoveryManager {
         return markLifecycle(playerId);
     }
 
-    public long markQuit(UUID playerId) {
+    public synchronized long markQuit(UUID playerId) {
+        if (!enabled && !lifecycle.tracked(playerId) && !unlocked.containsKey(playerId)) return 0;
         return markLifecycle(playerId);
     }
 
@@ -567,13 +568,13 @@ public final class RecipeDiscoveryManager {
     }
 
     public void ensureLoaded(UUID playerId, long version) {
-        if (playerId == null || !isCurrent(playerId, version) || unlocked.containsKey(playerId)) {
+        if (!enabled || playerId == null || !isCurrent(playerId, version) || unlocked.containsKey(playerId)) {
             return;
         }
         try {
             Set<String> keys = persistence.read(playerId);
             synchronized (this) {
-                if (isCurrent(playerId, version)) {
+                if (enabled && isCurrent(playerId, version)) {
                     Set<String> set = ConcurrentHashMap.newKeySet();
                     set.addAll(keys);
                     unlocked.putIfAbsent(playerId, set);

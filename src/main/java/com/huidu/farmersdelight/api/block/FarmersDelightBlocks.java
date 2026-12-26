@@ -114,7 +114,10 @@ public final class FarmersDelightBlocks {
     }
 
     private static ImmutableBlockState state(Block block) {
-        return block == null ? null : CustomBlockUtils.getState(block);
+        FarmersDelightPlugin plugin = plugin();
+        if (block == null || plugin == null || plugin.scheduler() == null
+                || !plugin.scheduler().isOwnedByCurrentRegion(block.getLocation())) return null;
+        return CustomBlockUtils.getState(block);
     }
 
     private static Location blockLocation(Block block) {

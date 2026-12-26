@@ -58,4 +58,14 @@ class RecipeSourceTest {
         assertFalse(new RecipeSource(directory.resolve("recipes.yml"),
                 List.of("farmersdelight_recipes", "addon:absent"), true).exists(yaml));
     }
+
+    @Test void refusesToOverwriteNonMappingParentsAndLeaves() throws Exception {
+        var source = new RecipeSource(directory.resolve("recipe.yml"), List.of("recipes", "addon:soup"), true);
+        for (String text : List.of("recipes: [keep]", "recipes: {addon:soup: keep}")) {
+            var yaml = PlainYamlDocuments.parse(text, true);
+            String before = yaml.saveToString();
+            assertThrows(IllegalStateException.class, () -> source.put(yaml, Map.of("station", "cooking_pot")));
+            assertEquals(before, yaml.saveToString());
+        }
+    }
 }

@@ -49,6 +49,10 @@ public record RecipeSource(Path file, List<String> keys, boolean nativeFormat, b
 
     private void replace(Map<String, Object> node, int depth, Object value) {
         String key = keys.get(depth);
+        Object current = node.get(key);
+        if (current != null && !(current instanceof ConfigurationSection) && !(current instanceof Map<?, ?>)) {
+            throw new IllegalStateException("Cannot replace non-mapping node at " + key);
+        }
         if (depth == keys.size() - 1) {
             if (value == null) node.remove(key); else node.put(key, value);
             return;

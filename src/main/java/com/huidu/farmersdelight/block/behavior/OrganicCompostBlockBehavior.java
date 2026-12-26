@@ -9,6 +9,7 @@ import com.huidu.farmersdelight.util.compat.CraftEngineAdapter;
 import com.huidu.farmersdelight.util.compat.ProtectionCompat;
 import net.momirealms.craftengine.bukkit.api.CraftEngineBlocks;
 import net.momirealms.craftengine.bukkit.util.BlockStateUtils;
+import net.momirealms.craftengine.proxy.minecraft.world.level.LevelProxy;
 import net.momirealms.craftengine.core.block.BlockDefinition;
 import net.momirealms.craftengine.core.block.ImmutableBlockState;
 import net.momirealms.craftengine.core.block.behavior.BlockBehaviorFactory;
@@ -71,6 +72,21 @@ public class OrganicCompostBlockBehavior extends FarmersDelightBlockBehavior imp
         this.randomTickEnabled = randomTickEnabled;
     }
 
+    static int signalFor(int maxStage, int stage) {
+        int clampedMax = Math.max(0, maxStage);
+        int clampedStage = Math.min(Math.max(0, stage), clampedMax);
+        return 1 + Math.min(14, clampedMax - clampedStage);
+    }
+
+    @Override
+    public void affectNeighborsAfterRemoval(Object thisBlock, Object[] args) {
+        // The replacement may have no analog output, so comparators behind a solid block
+        // need the outgoing compost block to trigger the native update.
+        if (config.comparator() && args.length >= 3) {
+            LevelProxy.INSTANCE.updateNeighbourForOutputSignal(args[1], args[2], thisBlock);
+        }
+    }
+
     public Key getBrownMushroomColonyId() {
         return config.brownMushroomColonyId();
     }
@@ -122,7 +138,8 @@ public class OrganicCompostBlockBehavior extends FarmersDelightBlockBehavior imp
     @Override public int getAnalogOutputSignal(Object nativeBlock, Object[] args) {
         if (!config.comparator() || args.length == 0) return 0;
         var state = BlockStateUtils.getOptionalCustomBlockState(args[0]).orElse(null);
-        return state == null || state.isEmpty() ? 0 : IntegerComparatorBlockBehavior.signal(state.get(config.compostingProperty()), config.maxStage());
+        Integer stage = state == null || state.isEmpty() ? null : state.get(config.compostingProperty());
+        return stage == null ? 0 : signalFor(config.maxStage(), stage);
     }
 
     @Override

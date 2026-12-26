@@ -52,7 +52,7 @@ public class RecipeDiscoveryListener implements Listener {
         // A reconnect can read that snapshot even if the disk write has not succeeded yet.
         UUID playerId = event.getPlayer().getUniqueId();
         long version = manager.markQuit(playerId);
-        manager.evict(playerId, version);
+        if (version != 0) manager.evict(playerId, version);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

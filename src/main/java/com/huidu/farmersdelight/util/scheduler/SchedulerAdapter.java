@@ -2,33 +2,46 @@ package com.huidu.farmersdelight.util.scheduler;
 
 import com.huidu.farmersdelight.FarmersDelightPlugin;
 import com.huidu.farmersdelight.api.util.ShutdownBudget;
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Entity;
+import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.scheduler.BukkitTask;
+import org.jetbrains.annotations.NotNull;
 
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
-import java.util.Map;
-import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
-import java.util.concurrent.RejectedExecutionException;
+import java.util.Objects;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
 
 public final class SchedulerAdapter {
 
+    // Queued async work includes storage batches and datapack removal. A
+    // server with more than this many tasks waiting has a disk problem rather than a burst, and holding the
+    // rest would only delay the work while it keeps growing, so the pool refuses it and the caller decides.
     private static final int ASYNC_QUEUE_CAPACITY = 256;
+    // One line per session: the first unattributable dispatch identifies the caller, and a caller in a loop must
+    // not be able to flood the log.
+    private static final AtomicBoolean UNATTRIBUTABLE_LOGGED = new AtomicBoolean();
+    // One line per session for the null-entity refusal; a caller in a loop must not flood the log.
+    private static final AtomicBoolean ENTITY_REFUSED_LOGGED = new AtomicBoolean();
+
     private final FarmersDelightPlugin plugin;
     private final boolean folia;
     private final ThreadPoolExecutor asyncExecutor;
-    private final LongAdder asyncRejected = new LongAdder();
+    private final Set<PendingRegionTask> pendingRegionTasks = ConcurrentHashMap.newKeySet();
+    private final Object delayedRegionTaskLock = new Object();
+    private volatile boolean retiringRegionTasks;
+    private final AsyncPoolMetrics asyncMetrics = new AsyncPoolMetrics();
     private final LongAdder asyncStarted = new LongAdder();
     private final LongAdder asyncWaitNanos = new LongAdder();
     private final AtomicLong asyncMaxWaitNanos = new AtomicLong();
@@ -48,15 +61,17 @@ public final class SchedulerAdapter {
     }
 
     public boolean isOwnedByCurrentRegion(Location location) {
-        if (!folia || location == null || location.getWorld() == null) {
-            return true;
-        }
-        return FoliaReflect.isOwnedByCurrentRegion(location);
+        return !folia || (location != null && location.isWorldLoaded() && Bukkit.isOwnedByCurrentRegion(location));
+    }
+
+    /** True when the calling thread owns this entity's region; always true off Folia. */
+    public boolean isOwnedByCurrentRegion(Entity entity) {
+        return !folia || (entity != null && Bukkit.isOwnedByCurrentRegion(entity));
     }
 
     public void run(Runnable task) {
         if (folia) {
-            FoliaReflect.globalExecute(plugin, task);
+            FoliaTasks.globalExecute(plugin, task);
             return;
         }
         if (Bukkit.isPrimaryThread()) {
@@ -67,75 +82,147 @@ public final class SchedulerAdapter {
     }
 
     public void runAt(Location location, Runnable task) {
-        if (location == null) {
-            run(task);
+        World world = attributableWorld(location);
+        if (world == null) {
+            refusedUnattributable("runAt");
             return;
         }
-        runAt(location.getWorld(), location.getBlockX() >> 4, location.getBlockZ() >> 4, task);
+        runAt(world, location.getBlockX() >> 4, location.getBlockZ() >> 4, task);
     }
 
     public void runAt(World world, int chunkX, int chunkZ, Runnable task) {
-        if (!folia || world == null) {
-            run(task);
-            return;
+        tryRunAt(world, chunkX, chunkZ, task);
+    }
+
+    /**
+     * Runs the task on the owning region and reports whether the scheduler accepted it. A refused task never
+     * runs, and neither does its retired callback, so a caller that counts outstanding work has to know.
+     */
+    public boolean tryRunAt(World world, int chunkX, int chunkZ, Runnable task) {
+        if (world == null) {
+            refusedUnattributable("tryRunAt");
+            return false;
         }
-        FoliaReflect.regionExecute(plugin, world, chunkX, chunkZ, task);
+        if (!folia) {
+            run(task);
+            return true;
+        }
+        return FoliaTasks.regionExecute(plugin, world, chunkX, chunkZ, task);
     }
 
     public void runForEntity(Entity entity, Runnable task) {
-        if (!folia || entity == null) {
+        if (refusesEntityDispatch(folia, entity)) {
+            refusedEntity();
+            return;
+        }
+        if (!folia) {
             run(task);
             return;
         }
-        FoliaReflect.entityRun(plugin, entity, task);
+        FoliaTasks.entityRun(plugin, entity, task, null);
     }
 
     public void runForEntity(Entity entity, Runnable task, Runnable retired) {
-        if (!folia || entity == null) {
+        if (refusesEntityDispatch(folia, entity)) {
+            runRetired(retired);
+            refusedEntity();
+            return;
+        }
+        if (!folia) {
             run(task);
             return;
         }
-        FoliaReflect.entityRun(plugin, entity, task, retired);
+        FoliaTasks.entityRun(plugin, entity, task, retired);
     }
 
     public PluginTask runLater(Runnable task, long delayTicks) {
         if (folia) {
-            return FoliaReflect.globalRunLater(plugin, task, delayTicks);
+            return FoliaTasks.globalRunLater(plugin, task, delayTicks);
         }
         return wrap(Bukkit.getScheduler().runTaskLater(plugin, task, Math.max(0L, delayTicks)));
     }
 
     public void runLaterAt(Location location, Runnable task, long delayTicks) {
-        if (location == null || !folia) {
-            runLater(task, delayTicks);
-            return;
+        tryRunLaterAt(location, task, delayTicks, null);
+    }
+
+    /** Runs at a location and invokes retired if dispatch is refused or shutdown retires accepted work. */
+    public boolean tryRunLaterAt(Location location, Runnable task, long delayTicks, Runnable retired) {
+        if (task == null) {
+            runRetired(retired);
+            return false;
         }
-        World world = location.getWorld();
+        World world = attributableWorld(location);
         if (world == null) {
-            runLater(task, delayTicks);
+            refusedUnattributable("runLaterAt");
+            runRetired(retired);
+            return false;
+        }
+        if (retired == null) {
+            return scheduleAt(location, world, task, delayTicks);
+        }
+        PendingRegionTask dispatch = new PendingRegionTask(task, () -> runRetired(retired),
+                pendingRegionTasks::remove);
+        try {
+            synchronized (delayedRegionTaskLock) {
+                if (!retiringRegionTasks) {
+                    pendingRegionTasks.add(dispatch);
+                    if (scheduleAt(location, world, dispatch, delayTicks)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (RuntimeException | LinkageError failure) {
+            dispatch.retire();
+            plugin.getLogger().log(java.util.logging.Level.WARNING,
+                    "A delayed region task could not be scheduled", failure);
+            return false;
+        }
+        dispatch.retire();
+        return false;
+    }
+
+    private boolean scheduleAt(Location location, World world, Runnable task, long delayTicks) {
+        if (!folia) {
+            try {
+                Bukkit.getScheduler().runTaskLater(plugin, task, Math.max(0L, delayTicks));
+                return true;
+            } catch (IllegalPluginAccessException | IllegalArgumentException failure) {
+                FoliaTasks.refused(plugin, failure);
+                return false;
+            }
+        }
+        return FoliaTasks.regionRunLater(plugin, world,
+                location.getBlockX() >> 4, location.getBlockZ() >> 4, task, delayTicks);
+    }
+
+    private void runRetired(Runnable retired) {
+        if (retired == null) {
             return;
         }
-        FoliaReflect.regionRunLater(
-                plugin,
-                world,
-                location.getBlockX() >> 4,
-                location.getBlockZ() >> 4,
-                task,
-                delayTicks
-        );
+        try {
+            retired.run();
+        } catch (RuntimeException | LinkageError failure) {
+            plugin.getLogger().log(java.util.logging.Level.WARNING,
+                    "A delayed region task retirement callback failed", failure);
+        }
     }
 
     public void runLaterForEntity(Entity entity, Runnable task, long delayTicks) {
-        if (entity == null || !folia) {
+        if (refusesEntityDispatch(folia, entity)) {
+            refusedEntity();
+            return;
+        }
+        if (!folia) {
             runLater(task, delayTicks);
             return;
         }
-        FoliaReflect.entityRunLater(plugin, entity, task, delayTicks);
+        FoliaTasks.entityRunLater(plugin, entity, task, delayTicks);
     }
 
     public PluginTask runRepeating(Runnable task, long delayTicks, long periodTicks) {
         if (folia) {
-            return FoliaReflect.globalRunRepeating(plugin, task, delayTicks, periodTicks);
+            return FoliaTasks.globalRunRepeating(plugin, task, delayTicks, periodTicks);
         }
         return wrap(Bukkit.getScheduler().runTaskTimer(
                 plugin,
@@ -146,47 +233,39 @@ public final class SchedulerAdapter {
     }
 
     public PluginTask runRepeatingAt(Location location, Runnable task, long delayTicks, long periodTicks) {
-        if (location == null || !folia) {
-            return runRepeating(task, delayTicks, periodTicks);
-        }
-        World world = location.getWorld();
+        World world = attributableWorld(location);
         if (world == null) {
-            return runRepeating(task, delayTicks, periodTicks);
+            refusedUnattributable("runRepeatingAt");
+            return PluginTask.NOOP;
         }
-        return FoliaReflect.regionRunRepeating(
-                plugin,
-                world,
-                location.getBlockX() >> 4,
-                location.getBlockZ() >> 4,
-                task,
-                delayTicks,
-                periodTicks
-        );
+        if (!folia) return runRepeating(task, delayTicks, periodTicks);
+        try {
+            return wrap(Bukkit.getRegionScheduler().runAtFixedRate(plugin, world,
+                    location.getBlockX() >> 4, location.getBlockZ() >> 4, ignored -> task.run(),
+                    Math.max(1L, delayTicks), Math.max(1L, periodTicks)));
+        } catch (IllegalPluginAccessException | IllegalArgumentException refused) {
+            FoliaTasks.refused(plugin, refused);
+            return PluginTask.NOOP;
+        }
     }
 
     public void runAsync(Runnable task) {
         Objects.requireNonNull(task, "task");
         long queued = System.nanoTime();
-        try {
-            asyncExecutor.execute(() -> {
-                long wait = Math.max(0L, System.nanoTime() - queued);
-                asyncWaitNanos.add(wait);
-                asyncMaxWaitNanos.accumulateAndGet(wait, Math::max);
-                asyncStarted.increment();
-                task.run();
-            });
-        } catch (RejectedExecutionException rejected) {
-            asyncRejected.increment();
-            throw rejected;
-        }
+        asyncMetrics.submit(asyncExecutor, () -> {
+            long wait = Math.max(0L, System.nanoTime() - queued);
+            asyncWaitNanos.add(wait);
+            asyncMaxWaitNanos.accumulateAndGet(wait, Math::max);
+            asyncStarted.increment();
+            task.run();
+        });
     }
 
-    /** Returns false during shutdown or overload; the caller retains responsibility for pending work. */
     public boolean tryRunAsync(Runnable task) {
         try {
             runAsync(task);
             return true;
-        } catch (RejectedExecutionException rejected) {
+        } catch (java.util.concurrent.RejectedExecutionException rejected) {
             return false;
         }
     }
@@ -195,11 +274,12 @@ public final class SchedulerAdapter {
                                 long rejected, long averageWaitNanos, long maxWaitNanos) { }
 
     public AsyncSnapshot asyncSnapshot() {
+        var counts = asyncMetrics.snapshot(asyncExecutor);
         long started = asyncStarted.sum();
         int queued = asyncExecutor.getQueue().size();
         return new AsyncSnapshot(asyncExecutor.getCorePoolSize(), asyncExecutor.getActiveCount(), queued,
-                ASYNC_QUEUE_CAPACITY, asyncExecutor.getCompletedTaskCount(),
-                asyncRejected.sum(), started == 0 ? 0 : asyncWaitNanos.sum() / started, asyncMaxWaitNanos.get());
+                ASYNC_QUEUE_CAPACITY, counts.completed(),
+                counts.rejected(), started == 0 ? 0 : asyncWaitNanos.sum() / started, asyncMaxWaitNanos.get());
     }
 
     public void shutdown() {
@@ -212,18 +292,33 @@ public final class SchedulerAdapter {
      * up taking a minute, so callers inside a shutdown sequence should pass the shared budget.
      */
     public void shutdown(ShutdownBudget budget) {
+        List<PendingRegionTask> retiring;
+        synchronized (delayedRegionTaskLock) {
+            retiringRegionTasks = true;
+            retiring = List.copyOf(pendingRegionTasks);
+        }
+        retirePendingRegionTasks(retiring);
         if (budget != null) {
             budget.awaitTermination("farmersdelight async pool", asyncExecutor);
+            asyncMetrics.accountTerminated(asyncExecutor);
             return;
         }
         asyncExecutor.shutdown();
         try {
             if (!asyncExecutor.awaitTermination(10, TimeUnit.SECONDS)) {
-                asyncExecutor.shutdownNow();
+                // Recorded before the force-cancel below, while the stuck work is still on its stack.
+                plugin.getLogger().warning("async pool did not drain within 10 seconds");
+                asyncMetrics.forcedShutdown(asyncExecutor);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            asyncExecutor.shutdownNow();
+            asyncMetrics.forcedShutdown(asyncExecutor);
+        }
+    }
+
+    static void retirePendingRegionTasks(Iterable<PendingRegionTask> pending) {
+        for (PendingRegionTask task : pending) {
+            task.retire();
         }
     }
 
@@ -238,6 +333,17 @@ public final class SchedulerAdapter {
             public boolean isCancelled() {
                 return task.isCancelled();
             }
+        };
+    }
+
+    static PluginTask wrap(ScheduledTask task) {
+        if (task == null) return PluginTask.NOOP;
+        return new PluginTask() {
+            @Override
+            public void cancel() { task.cancel(); }
+
+            @Override
+            public boolean isCancelled() { return task.isCancelled(); }
         };
     }
 
@@ -260,248 +366,143 @@ public final class SchedulerAdapter {
         return false;
     }
 
+    /**
+     * The world a location dispatch targets, or null when the location cannot be attributed to any region: no
+     * world set, or the weakly referenced world was collected after an unload. Such a dispatch is dropped; running
+     * it on the global scheduler would execute it on a thread that does not own the location.
+     */
+    static World attributableWorld(Location location) {
+        if (location == null) {
+            return null;
+        }
+        try {
+            return location.getWorld();
+        } catch (RuntimeException unloaded) {
+            // Location.getWorld() throws IllegalArgumentException once its weak world reference was collected.
+            return null;
+        }
+    }
+
+    private void refusedUnattributable(String operation) {
+        if (UNATTRIBUTABLE_LOGGED.compareAndSet(false, true)) {
+            plugin.getLogger().fine("Dropped a " + operation + " task because its location has no attributable"
+                    + " world; an unattributable dispatch is never run on the global scheduler.");
+        }
+    }
+
+    /**
+     * On Folia a null entity has no owning region; running its task on the global scheduler would touch state
+     * that no thread necessarily owns. Off Folia main-thread dispatch stays available.
+     */
+    static boolean refusesEntityDispatch(boolean folia, Entity entity) {
+        return folia && entity == null;
+    }
+
+    private void refusedEntity() {
+        if (ENTITY_REFUSED_LOGGED.compareAndSet(false, true)) {
+            plugin.getLogger().fine("Dropped an entity task because the entity was null; a null entity cannot"
+                    + " be attributed to a region, so it is never run on the global scheduler.");
+        }
+    }
+
     private static final class NamedThreadFactory implements ThreadFactory {
         private final AtomicInteger counter = new AtomicInteger();
 
         @Override
-        public Thread newThread(Runnable runnable) {
+        public @NotNull Thread newThread(@NotNull Runnable runnable) {
             Thread thread = new Thread(runnable, "farmersdelight-worker-" + counter.incrementAndGet());
             thread.setDaemon(true);
             return thread;
         }
     }
 
-    private static final class FoliaReflect {
-        private static final Object GLOBAL_SCHEDULER = invokeStatic("getGlobalRegionScheduler");
-        private static final Object REGION_SCHEDULER = invokeStatic("getRegionScheduler");
-        // The resolved scheduler Method is stable per (class, name, arity) combination; cache it
-        // so each schedule on Folia avoids re-walking the class/interface hierarchy.
-        // Keyed by the receiver's Class so the lookup needs no string building: this runs on every
-        // scheduler dispatch, several thousand times a second on a busy server. The entry also carries
-        // the already-resolved Consumer positions, because Method.getParameterTypes() hands back a fresh
-        // clone of its array on each call and adaptArgs only ever asks the same question of it.
-        private record SchedulerMethod(Method method, boolean[] wantsConsumer, boolean needsAdapter) {
-        }
+    private static final class FoliaTasks {
+        // A refusal is expected while the plugin is shutting down (Folia sets isEnabled(false) before
+        // onDisable, and its schedulers then refuse every task). Report the first one instead of handing a
+        // stack trace to every caller on the way down.
+        private static final AtomicBoolean REFUSAL_LOGGED = new AtomicBoolean();
 
-        // Nested by method name and then arity: the arity is part of the cache identity because one name can
-        // be overloaded by parameter count, and nesting it keeps the hot path clear of the per-call key string
-        // this lookup used to build. The arity Integer is interned for the small values schedulers use.
-        private static final Map<Class<?>, Map<String, Map<Integer, SchedulerMethod>>> METHOD_CACHE =
-                new ConcurrentHashMap<>();
+        private FoliaTasks() { }
 
-        private FoliaReflect() {
+        private static void refused(FarmersDelightPlugin plugin, RuntimeException failure) {
+            if (REFUSAL_LOGGED.compareAndSet(false, true)) {
+                plugin.getLogger().fine(
+                        "Dropped a scheduled task because the plugin is disabled or the scheduler halted: "
+                                + failure.getMessage());
+            }
         }
 
         private static void globalExecute(FarmersDelightPlugin plugin, Runnable task) {
-            invoke(GLOBAL_SCHEDULER, "execute", plugin, task);
+            try {
+                Bukkit.getGlobalRegionScheduler().execute(plugin, task);
+            } catch (IllegalPluginAccessException | IllegalArgumentException failure) {
+                refused(plugin, failure);
+            }
         }
 
-        private static void regionExecute(FarmersDelightPlugin plugin, World world, int chunkX, int chunkZ, Runnable task) {
-            invoke(REGION_SCHEDULER, "execute", plugin, world, chunkX, chunkZ, task);
+        private static boolean regionExecute(FarmersDelightPlugin plugin, World world, int chunkX, int chunkZ, Runnable task) {
+            try {
+                Bukkit.getRegionScheduler().execute(plugin, world, chunkX, chunkZ, task);
+                return true;
+            } catch (IllegalPluginAccessException | IllegalArgumentException failure) {
+                refused(plugin, failure);
+                return false;
+            }
         }
 
         private static PluginTask globalRunLater(FarmersDelightPlugin plugin, Runnable task, long delayTicks) {
-            Object scheduled = delayTicks <= 0L
-                    ? invoke(GLOBAL_SCHEDULER, "run", plugin, task)
-                    : invoke(GLOBAL_SCHEDULER, "runDelayed", plugin, task, Math.max(1L, delayTicks));
-            return wrapScheduledTask(scheduled);
+            try {
+                var scheduler = Bukkit.getGlobalRegionScheduler();
+                return wrap(delayTicks <= 0L ? scheduler.run(plugin, ignored -> task.run())
+                        : scheduler.runDelayed(plugin, ignored -> task.run(), delayTicks));
+            } catch (IllegalPluginAccessException | IllegalArgumentException failure) {
+                refused(plugin, failure);
+                return PluginTask.NOOP;
+            }
         }
 
-        private static PluginTask regionRunLater(FarmersDelightPlugin plugin, World world, int chunkX, int chunkZ,
-                                                 Runnable task, long delayTicks) {
-            Object scheduled = delayTicks <= 0L
-                    ? invoke(REGION_SCHEDULER, "run", plugin, world, chunkX, chunkZ, task)
-                    : invoke(REGION_SCHEDULER, "runDelayed", plugin, world, chunkX, chunkZ, task, Math.max(1L, delayTicks));
-            return wrapScheduledTask(scheduled);
+        private static boolean regionRunLater(FarmersDelightPlugin plugin, World world, int chunkX, int chunkZ,
+                                              Runnable task, long delayTicks) {
+            try {
+                var scheduler = Bukkit.getRegionScheduler();
+                if (delayTicks <= 0L) scheduler.run(plugin, world, chunkX, chunkZ, ignored -> task.run());
+                else scheduler.runDelayed(plugin, world, chunkX, chunkZ, ignored -> task.run(), delayTicks);
+                return true;
+            } catch (IllegalPluginAccessException | IllegalArgumentException failure) {
+                refused(plugin, failure);
+                return false;
+            }
         }
 
         private static PluginTask globalRunRepeating(FarmersDelightPlugin plugin, Runnable task, long delayTicks, long periodTicks) {
-            Object scheduled = invoke(
-                    GLOBAL_SCHEDULER,
-                    "runAtFixedRate",
-                    plugin,
-                    task,
-                    Math.max(1L, delayTicks),
-                    Math.max(1L, periodTicks)
-            );
-            return wrapScheduledTask(scheduled);
-        }
-
-        private static PluginTask regionRunRepeating(FarmersDelightPlugin plugin, World world, int chunkX, int chunkZ,
-                                                     Runnable task, long delayTicks, long periodTicks) {
-            Object scheduled = invoke(
-                    REGION_SCHEDULER,
-                    "runAtFixedRate",
-                    plugin,
-                    world,
-                    chunkX,
-                    chunkZ,
-                    task,
-                    Math.max(1L, delayTicks),
-                    Math.max(1L, periodTicks)
-            );
-            return wrapScheduledTask(scheduled);
-        }
-
-        private static void entityRun(FarmersDelightPlugin plugin, Entity entity, Runnable task) {
-            Object scheduler = invoke(entity, "getScheduler");
-            invoke(scheduler, "run", plugin, task, null);
+            try {
+                return wrap(Bukkit.getGlobalRegionScheduler().runAtFixedRate(plugin, ignored -> task.run(),
+                        Math.max(1L, delayTicks), Math.max(1L, periodTicks)));
+            } catch (IllegalPluginAccessException | IllegalArgumentException failure) {
+                refused(plugin, failure);
+                return PluginTask.NOOP;
+            }
         }
 
         private static void entityRun(FarmersDelightPlugin plugin, Entity entity, Runnable task, Runnable retired) {
-            Object scheduler = invoke(entity, "getScheduler");
-            Object scheduled = invoke(scheduler, "run", plugin, task, retired);
-            // EntityScheduler#run returns null when the entity is ALREADY retired, and in that case it
-            // never invokes the retired callback itself. Callers use that callback to release an in-flight
-            // guard, so without this the guard would stay set forever and the entity stop being ticked.
-            if (scheduled == null && retired != null) {
-                retired.run();
-            }
-        }
-
-        private static boolean isOwnedByCurrentRegion(Location location) {
             try {
-                Method method = Bukkit.class.getMethod("isOwnedByCurrentRegion", Location.class);
-                Object result = method.invoke(null, location);
-                return !(result instanceof Boolean) || (Boolean) result;
-            } catch (ReflectiveOperationException e) {
-                return true;
+                ScheduledTask scheduled = entity.getScheduler().run(plugin, ignored -> task.run(), retired);
+                // An already-retired entity rejects scheduling without invoking its callback.
+                if (scheduled == null && retired != null) retired.run();
+            } catch (IllegalPluginAccessException | IllegalArgumentException failure) {
+                refused(plugin, failure);
+                if (retired != null) retired.run();
             }
         }
 
-        private static PluginTask entityRunLater(FarmersDelightPlugin plugin, Entity entity, Runnable task, long delayTicks) {
-            Object scheduler = invoke(entity, "getScheduler");
-            Object scheduled = delayTicks <= 0L
-                    ? invoke(scheduler, "run", plugin, task, null)
-                    : invoke(scheduler, "runDelayed", plugin, task, null, Math.max(1L, delayTicks));
-            return wrapScheduledTask(scheduled);
-        }
-
-        private static PluginTask wrapScheduledTask(Object scheduledTask) {
-            if (scheduledTask == null) {
-                return PluginTask.NOOP;
-            }
-            return new PluginTask() {
-                @Override
-                public void cancel() {
-                    invoke(scheduledTask, "cancel");
-                }
-
-                @Override
-                public boolean isCancelled() {
-                    Object state = invoke(scheduledTask, "getExecutionState");
-                    return state != null && state.toString().contains("CANCEL");
-                }
-            };
-        }
-
-        private static Object invokeStatic(String methodName) {
+        private static void entityRunLater(FarmersDelightPlugin plugin, Entity entity, Runnable task, long delayTicks) {
             try {
-                Method method = Bukkit.class.getMethod(methodName);
-                return method.invoke(null);
-            } catch (ReflectiveOperationException e) {
-                throw new IllegalStateException("Folia scheduler method unavailable: " + methodName, e);
+                var scheduler = entity.getScheduler();
+                if (delayTicks <= 0L) scheduler.run(plugin, ignored -> task.run(), null);
+                else scheduler.runDelayed(plugin, ignored -> task.run(), null, delayTicks);
+            } catch (IllegalPluginAccessException | IllegalArgumentException failure) {
+                refused(plugin, failure);
             }
-        }
-
-        private static Object invoke(Object target, String methodName, Object... args) {
-            try {
-                Class<?> targetClass = target.getClass();
-                Map<String, Map<Integer, SchedulerMethod>> perClass =
-                        METHOD_CACHE.computeIfAbsent(targetClass, key -> new ConcurrentHashMap<>());
-                Map<Integer, SchedulerMethod> perArity =
-                        perClass.computeIfAbsent(methodName, key -> new ConcurrentHashMap<>());
-                SchedulerMethod entry = perArity.get(args.length);
-                if (entry == null) {
-                    Method method = findMethod(targetClass, methodName, args.length);
-                    Class<?>[] parameterTypes = method.getParameterTypes();
-                    boolean[] wantsConsumer = new boolean[parameterTypes.length];
-                    boolean needsAdapter = false;
-                    for (int i = 0; i < parameterTypes.length; i++) {
-                        wantsConsumer[i] = isConsumer(parameterTypes[i]);
-                        needsAdapter |= wantsConsumer[i];
-                    }
-                    if (!method.canAccess(target)) {
-                        method.setAccessible(true);
-                    }
-                    entry = new SchedulerMethod(method, wantsConsumer, needsAdapter);
-                    perArity.put(args.length, entry);
-                }
-                // Only a call that hands a Runnable to a Consumer parameter needs the copied array; every
-                // other dispatch passes the varargs array it already has.
-                Object[] callArgs = entry.needsAdapter() ? adaptArgs(entry.wantsConsumer(), args) : args;
-                return entry.method().invoke(target, callArgs);
-            } catch (ReflectiveOperationException e) {
-                throw new IllegalStateException("Failed to invoke Folia scheduler method " + methodName, e);
-            }
-        }
-
-        private static Method findMethod(Class<?> type, String methodName, int parameterCount) throws NoSuchMethodException {
-            Method interfaceMethod = findInterfaceMethod(type, methodName, parameterCount);
-            if (interfaceMethod != null) {
-                return interfaceMethod;
-            }
-            for (Method method : type.getMethods()) {
-                if (matches(method, methodName, parameterCount) && isPublic(method.getDeclaringClass())) {
-                    return method;
-                }
-            }
-            throw new NoSuchMethodException(type.getName() + "#" + methodName + "/" + parameterCount);
-        }
-
-        private static Method findInterfaceMethod(Class<?> type, String methodName, int parameterCount) {
-            for (Class<?> current = type; current != null; current = current.getSuperclass()) {
-                for (Class<?> interfaceType : current.getInterfaces()) {
-                    Method method = findInterfaceMethodRecursive(interfaceType, methodName, parameterCount);
-                    if (method != null) {
-                        return method;
-                    }
-                }
-            }
-            return null;
-        }
-
-        private static Method findInterfaceMethodRecursive(Class<?> interfaceType, String methodName, int parameterCount) {
-            if (!isPublic(interfaceType)) {
-                return null;
-            }
-            for (Method method : interfaceType.getMethods()) {
-                if (matches(method, methodName, parameterCount) && isPublic(method.getDeclaringClass())) {
-                    return method;
-                }
-            }
-            for (Class<?> parentInterface : interfaceType.getInterfaces()) {
-                Method method = findInterfaceMethodRecursive(parentInterface, methodName, parameterCount);
-                if (method != null) {
-                    return method;
-                }
-            }
-            return null;
-        }
-
-        private static boolean matches(Method method, String methodName, int parameterCount) {
-            return method.getName().equals(methodName) && method.getParameterCount() == parameterCount;
-        }
-
-        private static boolean isPublic(Class<?> type) {
-            return Modifier.isPublic(type.getModifiers());
-        }
-
-        private static Object[] adaptArgs(boolean[] wantsConsumer, Object[] args) {
-            Object[] adapted = new Object[args.length];
-            for (int i = 0; i < args.length; i++) {
-                Object arg = args[i];
-                if (arg instanceof Runnable runnable && i < wantsConsumer.length && wantsConsumer[i]) {
-                    adapted[i] = (Consumer<Object>) ignored -> runnable.run();
-                } else {
-                    adapted[i] = arg;
-                }
-            }
-            return adapted;
-        }
-
-        private static boolean isConsumer(Class<?> type) {
-            return Consumer.class.isAssignableFrom(type);
         }
     }
 }

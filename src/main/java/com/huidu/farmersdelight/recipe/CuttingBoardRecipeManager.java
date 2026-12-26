@@ -1,6 +1,7 @@
 package com.huidu.farmersdelight.recipe;
 
 import com.huidu.farmersdelight.FarmersDelightPlugin;
+import com.huidu.farmersdelight.api.util.ShutdownGate;
 import com.huidu.farmersdelight.api.recipe.AddonRecipeFiles;
 import com.huidu.farmersdelight.api.recipe.IngredientMatchMemo;
 import com.huidu.farmersdelight.api.config.ConfigSectionReader;
@@ -81,14 +82,9 @@ public class CuttingBoardRecipeManager {
     private final Map<String, CuttingBoardRecipe> externalRecipes = new ConcurrentHashMap<>();
     // External (un)register requests one complete catalog publication per next-tick batch.
     private final java.util.concurrent.atomic.AtomicBoolean externalRepublishScheduled = new java.util.concurrent.atomic.AtomicBoolean();
-    // Caches CraftEngine's vanillaItemIdsByTag result per tag so matchesTaggedItem doesn't re-stream
-    // the full vanilla tag membership on every cutting click (mirrors CookingPotRecipeManager).
-    // Cleared in loadRecipes(). Concurrent: read on Folia region/entity threads.
-    private final VanillaTagItemIdCache vanillaItemIdsByTagCache;
 
     public CuttingBoardRecipeManager(FarmersDelightPlugin plugin) {
         this.plugin = plugin;
-        this.vanillaItemIdsByTagCache = new VanillaTagItemIdCache(plugin);
     }
 
     public void loadRecipes() {
@@ -191,7 +187,7 @@ public class CuttingBoardRecipeManager {
     }
 
     private void afterPublication() {
-        RuntimeSnapshotPublication.afterCommit(vanillaItemIdsByTagCache, vanillaItemIdsByTagCache::clear);
+        RuntimeSnapshotPublication.afterCommit(ItemUtils.class, ItemUtils::clearVanillaTagIds);
         RuntimeSnapshotPublication.afterCommit(com.huidu.farmersdelight.gui.GuiCacheInvalidator.class,
                 com.huidu.farmersdelight.gui.GuiCacheInvalidator::clearRecipeDisplayCaches);
         RuntimeSnapshotPublication.afterCommit(RecipeItemCodec.class, RecipeItemCodec::clearDecodeCache);
@@ -423,7 +419,7 @@ public class CuttingBoardRecipeManager {
         }
         if (requirement.isTag()) {
             return !plugin.getCraftEngine().itemManager().itemIdsByTag(requirement.key()).isEmpty()
-                    || !vanillaItemIdsByTagCache.getIds(requirement.key()).isEmpty()
+                    || !ItemUtils.getCeVanillaItemIdsByTag(requirement.key()).isEmpty()
                     || !CommonTagResolver.getMembers(requirement.key()).isEmpty();
         }
         ItemStack item = createItem(requirement.key().toString());
@@ -709,28 +705,8 @@ public class CuttingBoardRecipeManager {
     }
 
     private boolean matchesTaggedItem(ItemStack item, Key tagKey, Set<Key> excludedItems, Set<Key> excludedTags) {
-        String customId = ItemUtils.getCustomItemId(item);
-        String vanillaId = ItemUtils.getVanillaMaterialItemId(item);
-        boolean nonVanillaIdentity = customId != null || MMOItemsCompat.getItemId(item) != null;
+        return ItemUtils.matchesItemTag(item, ItemUtils.resolveItemId(item), tagKey, excludedItems, excludedTags);
 
-        if (excludedItems.stream().anyMatch(excluded -> ItemUtils.matchesItemId(item, excluded))) {
-            return false;
-        }
-
-        Set<String> itemTags = ItemUtils.getItemTagIds(item);
-        if (itemTags.contains(tagKey.toString())) {
-            return excludedTags.stream().map(Key::toString).noneMatch(itemTags::contains);
-        }
-
-        boolean matchesBase = !nonVanillaIdentity && vanillaId != null
-                && (vanillaItemIdsByTagCache.getIds(tagKey).contains(vanillaId)
-                || ItemUtils.matchesVanillaItemTag(item, tagKey, excludedItems, excludedTags));
-        if (!matchesBase) {
-            return false;
-        }
-        return excludedTags.stream().noneMatch(excludedTag ->
-                !nonVanillaIdentity && vanillaId != null
-                        && vanillaItemIdsByTagCache.getIds(excludedTag).contains(vanillaId));
     }
 
     public Map<String, CuttingBoardRecipe> getRecipes() {
@@ -838,6 +814,7 @@ public class CuttingBoardRecipeManager {
         try {
             plugin.scheduler().runLater(() -> {
                 externalRepublishScheduled.set(false);
+                if (ShutdownGate.isClosing(plugin)) return;
                 plugin.reloadEditedRecipeFilesAsync().whenComplete((ignored, failure) -> {
                     if (failure != null && plugin.isEnabled()) plugin.getLogger().log(java.util.logging.Level.WARNING,
                             "External recipe catalog publication failed; previous recipes remain active", failure);
@@ -907,7 +884,7 @@ public class CuttingBoardRecipeManager {
         }
 
         private boolean matchesVanillaTag(Key key) {
-            return vanillaId != null && ItemUtils.matchesVanillaItemTag(tool, key, Set.of(), Set.of());
+            return vanillaId != null && ItemUtils.matchesItemTag(tool, ItemUtils.resolveItemId(tool), key, Set.of(), Set.of());
         }
     }
 }

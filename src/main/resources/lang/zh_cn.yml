@@ -258,6 +258,8 @@ console:
     jvm_locale_missing: "没有已安装语言匹配 JVM 语言 {locale}，将使用 {fallback}。"
     invalid_code: "语言代码格式无效：{locale}"
   plugin:
+    item_delivery_failed: "无法为 {player} 在 {pos} 掉落物品：{error}"
+    item_delivery_refused: "无法将 {item} 交付给 {player}（{pos}）：背包已满且掉落被拒绝。请检查该区域阻止物品生成的插件。"
     debug_tools_build: "当前 Farmersdelight-Plugin-Pro 构建包含调试工具和仅测试用命令路径。"
     folia_scheduler: "检测到 Folia 调度器；Farmersdelight-Plugin-Pro 会通过区域/全局调度器执行计划任务。"
     proxy_display_enabled: "已为炉灶和煎锅启用 CraftEngine 代理 ItemDisplay。"

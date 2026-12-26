@@ -3,6 +3,9 @@ package com.huidu.farmersdelight;
 import com.huidu.farmersdelight.api.util.PluginManagerGuard;
 import com.huidu.farmersdelight.listener.BackstabListener;
 import com.huidu.farmersdelight.listener.BlockBreakListener;
+import com.huidu.farmersdelight.loot.BurningDeathTracker;
+import com.huidu.farmersdelight.util.InventoryViewerTracker;
+import com.huidu.farmersdelight.listener.PackedPotServingListener;
 import com.huidu.farmersdelight.listener.BlockPlaceListener;
 import com.huidu.farmersdelight.listener.ChunkLoadListener;
 import com.huidu.farmersdelight.listener.CraftEngineWatchdogListener;
@@ -54,6 +57,9 @@ class ListenerRegistrationOrderTest {
             CraftEngineWatchdogListener.class,
             RecipeDiscoveryListener.class,
             BlockBreakListener.class,
+            BurningDeathTracker.class,
+            InventoryViewerTracker.class,
+            PackedPotServingListener.class,
             BlockPlaceListener.class,
             SkilletPlaceListener.class,
             SkilletLifecycleListener.class,

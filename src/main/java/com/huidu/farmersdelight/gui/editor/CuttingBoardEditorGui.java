@@ -39,6 +39,7 @@ public final class CuttingBoardEditorGui extends AbstractInventoryGui implements
     private static final String NONE = "-";
 
     private boolean saving;
+    private boolean oversized;
     private final String recipeId;
     private final boolean editingExisting;
     private final RecipeViewGuiConfig.BaseConfig config;
@@ -95,6 +96,8 @@ public final class CuttingBoardEditorGui extends AbstractInventoryGui implements
             resultItems[i] = entry.getItem() == null ? null : entry.getItem().clone();
             resultChances[i] = entry.getChance();
         }
+        oversized = recipeTools.size() > toolSlots.size() || recipeResults.size() > resultSlots.size();
+        if (oversized) notifyOversized();
         if (recipeResults.size() > resultItems.length) {
             player.sendMessage(Component.translatable("gui.editor.feedback.too_many_results",
                     Component.text(recipeResults.size()),
@@ -281,10 +284,10 @@ public final class CuttingBoardEditorGui extends AbstractInventoryGui implements
                 if (hasCursorItem) {
                     ItemStack placed = cleanCopy(cursor);
                     placed.setAmount(resultItems[idx] != null ? resultItems[idx].getAmount() : 1);
-                    resultItems[idx] = placed;
-                    if (resultChances[idx] <= 0.0) {
+                    if (resultItems[idx] == null) {
                         resultChances[idx] = 1.0;
                     }
+                    resultItems[idx] = placed;
                     selectedResult = idx;
                     clearCursor();
                 } else if (click.isRightClick()) {
@@ -313,7 +316,7 @@ public final class CuttingBoardEditorGui extends AbstractInventoryGui implements
                     // Shift-click adjusts by 25%, plain click by 5%.
                     double step = click.isShiftClick() ? 0.25 : 0.05;
                     double chance = resultChances[selectedResult] + (click.isRightClick() ? -step : step);
-                    resultChances[selectedResult] = roundChance(Math.max(0.05, Math.min(1.0, chance)));
+                    resultChances[selectedResult] = roundChance(Math.max(0.0, Math.min(1.0, chance)));
                     render();
                 }
                 return;
@@ -345,7 +348,13 @@ public final class CuttingBoardEditorGui extends AbstractInventoryGui implements
         if (returnToParent) EditorNavigation.afterPlayerClose(plugin, player, event, back);
     }
 
+    private void notifyOversized() {
+        player.sendMessage(Component.translatable("gui.editor.feedback.recipe_oversized_readonly")
+                .color(NamedTextColor.RED));
+    }
+
     private void save() {
+        if (oversized) { notifyOversized(); return; }
         if (input == null) {
             player.sendMessage(Component.translatable("gui.editor.feedback.no_input")
                     .color(NamedTextColor.RED));
@@ -355,7 +364,7 @@ public final class CuttingBoardEditorGui extends AbstractInventoryGui implements
         for (int i = 0; i < resultItems.length; i++) {
             ItemStack item = resultItems[i];
             if (item != null && !item.getType().isAir()) {
-                results.add(new CuttingBoardRecipe.ResultEntry(item.clone(), resultChances[i] <= 0.0 ? 1.0 : resultChances[i]));
+                results.add(new CuttingBoardRecipe.ResultEntry(item.clone(), resultChances[i]));
             }
         }
         if (results.isEmpty()) {
@@ -379,6 +388,7 @@ public final class CuttingBoardEditorGui extends AbstractInventoryGui implements
     }
 
     private void delete() {
+        if (oversized) { notifyOversized(); return; }
         RecipeViewGuiConfig.BaseConfig confirmConfig = RecipeEditorView.guiConfig().getConfirmDeleteConfig();
         if (confirmConfig == null) {
             performDelete();

@@ -1,5 +1,6 @@
 package com.huidu.farmersdelight.util;
 
+import com.huidu.farmersdelight.recipe.VanillaTagItemIdCache;
 import com.huidu.farmersdelight.FarmersDelightPlugin;
 import com.huidu.farmersdelight.block.behavior.BlockBehaviorConfigs;
 import com.huidu.farmersdelight.block.behavior.ConfiguredBlockSet;
@@ -50,6 +51,7 @@ import java.util.regex.Pattern;
 
 public final class ItemUtils {
 
+    private static final VanillaTagItemIdCache ceVanillaTags = new VanillaTagItemIdCache(ItemUtils::loadCeVanillaTag);
     private static final Map<Key, List<ItemStack>> vanillaTagCache = new ConcurrentHashMap<>();
     // Resolved Bukkit item tags stay constant for the server's lifetime; cache them so tag
     // checks during matching skip rerunning NamespacedKey.fromString + Bukkit.getTag per call.
@@ -332,6 +334,7 @@ public final class ItemUtils {
     public static void clearItemCache() {
         itemBuildCache.clear();
         customItemTagIdCache.clear();
+        clearVanillaTagIds();
         vanillaTagCache.clear();
         vanillaItemTagResolveCache.clear();
         MATERIAL_TAG_INDEX = Map.of();
@@ -918,15 +921,36 @@ public final class ItemUtils {
         if (normalized.startsWith("#")) {
             normalized = normalized.substring(1);
         }
-        Key tagKey = Key.of(normalized);
-        // toString outside the loop: it was being rebuilt once per tag the item carries.
-        String wanted = tagKey.toString();
-        for (String tag : getItemTagIds(item)) {
-            if (tag.equalsIgnoreCase(wanted)) {
-                return true;
-            }
+        return matchesItemTag(item, resolveItemId(item), Key.of(normalized), Set.of(), Set.of());
+    }
+
+    /** Apply every exclusion across both declared tags and native membership. Custom carriers are not vanilla. */
+    public static boolean matchesItemTag(ItemStack item, String identity, Key tag,
+                                         Set<Key> excludedItems, Set<Key> excludedTags) {
+        if (identity == null || item == null || item.getType().isAir()) return false;
+        for (Key excluded : excludedItems) {
+            if (identity.equalsIgnoreCase(excluded.toString())) return false;
         }
-        return matchesVanillaItemTag(item, tagKey, Set.of(), Set.of());
+        Set<String> declared = getItemTagIds(item, identity);
+        return CommonTagResolver.matchesItemTag(tag, excludedTags, declared, key ->
+                identity.startsWith("minecraft:") && (isVanillaMaterialInTag(item.getType(), key)
+                        || getCeVanillaItemIdsByTag(key).contains(identity)));
+    }
+
+    public static Set<String> getCeVanillaItemIdsByTag(Key tag) {
+        return ceVanillaTags.getIds(tag);
+    }
+
+    private static Set<String> loadCeVanillaTag(Key key) {
+        BukkitItemManager manager = BukkitItemManager.instance();
+        if (manager == null) return Set.of();
+        Set<String> ids = new java.util.HashSet<>();
+        for (UniqueKey member : manager.vanillaItemIdsByTag(key)) ids.add(member.toString());
+        return ids;
+    }
+
+    public static void clearVanillaTagIds() {
+        ceVanillaTags.clear();
     }
 
     public static List<ItemStack> createVanillaTagDisplayItems(Key tagKey, Set<Key> excludedItems, Set<Key> excludedTags) {

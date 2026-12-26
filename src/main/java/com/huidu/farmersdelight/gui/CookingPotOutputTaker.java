@@ -1,7 +1,6 @@
 package com.huidu.farmersdelight.gui;
 
 import com.huidu.farmersdelight.api.util.ItemDelivery;
-import com.huidu.farmersdelight.FarmersDelightPlugin;
 import com.huidu.farmersdelight.block.behavior.CookingPotBlockEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
@@ -15,13 +14,11 @@ import java.util.Map;
 public class CookingPotOutputTaker {
 
     private final CookingPotBlockEntity blockEntity;
-    private final FarmersDelightPlugin plugin;
     private final Map<Integer, Integer> slotMapping;
 
-    public CookingPotOutputTaker(CookingPotBlockEntity blockEntity, FarmersDelightPlugin plugin,
+    public CookingPotOutputTaker(CookingPotBlockEntity blockEntity,
                                  Map<Integer, Integer> slotMapping) {
         this.blockEntity = blockEntity;
-        this.plugin = plugin;
         this.slotMapping = slotMapping;
     }
 
@@ -62,31 +59,27 @@ public class CookingPotOutputTaker {
         return Math.min(rightClick ? 1 : currentOutput.getAmount(), availableCursorSpace);
     }
 
-    public ItemStack takeOutputFromSlot(Player player, int guiSlot, int requestedAmount) {
+    public ItemStack takeAndDeliver(InventoryClickEvent event, Player player, int guiSlot, int requestedAmount) {
         Integer entitySlot = slotMapping.get(guiSlot);
-        if (entitySlot == null) {
-            return null;
-        }
-        return blockEntity.takeOutputSlotPortionForDelivery(player, entitySlot, requestedAmount);
+        if (entitySlot == null) return null;
+        ItemStack delivered = blockEntity.deliverOutput(entitySlot, requestedAmount,
+                meal -> deliverOutputToPlayer(event, player, meal));
+        if (delivered != null) blockEntity.awardUsedRecipes(player, delivered);
+        return delivered;
     }
 
-    public void applyOutputExperienceReward(Player player, ItemStack result) {
-        blockEntity.awardUsedRecipes(player);
-        plugin.callCookingPotExperienceEvent(player, result, 0.0D);
-    }
-
-    public void deliverOutputToPlayer(InventoryClickEvent event, Player player, ItemStack meal) {
+    private boolean deliverOutputToPlayer(InventoryClickEvent event, Player player, ItemStack meal) {
         if (event.isShiftClick()) {
-            ItemDelivery.giveOrDrop(player, meal);
-            return;
+            return ItemDelivery.tryGiveOrDrop(player, player.getLocation(), meal);
         }
 
         ItemStack cursor = event.getCursor();
         if (cursor == null || cursor.getType().isAir()) {
             player.setItemOnCursor(meal);
-            return;
+            return true;
         }
 
+        ItemStack previousCursor = cursor.clone();
         int space = Math.min(cursor.getMaxStackSize(), event.getView().getTopInventory().getMaxStackSize())
                 - cursor.getAmount();
         if (cursor.isSimilar(meal) && space > 0) {
@@ -95,10 +88,14 @@ public class CookingPotOutputTaker {
             meal.setAmount(meal.getAmount() - moved);
             player.setItemOnCursor(cursor);
             if (meal.getAmount() <= 0) {
-                return;
+                return true;
             }
         }
 
-        ItemDelivery.giveOrDrop(player, meal);
+        if (!ItemDelivery.tryGiveOrDrop(player, player.getLocation(), meal)) {
+            player.setItemOnCursor(previousCursor);
+            return false;
+        }
+        return true;
     }
 }

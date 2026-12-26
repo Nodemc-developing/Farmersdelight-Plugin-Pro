@@ -26,12 +26,14 @@ public class CookingPotCraftingHandler {
     // flags the container dirty outside the monitor.
     public void consumeIngredients(CookingPotRecipe recipe, World world, Location blockLoc) {
         if (recipe == null) return;
+        List<ItemStack> remainders;
         synchronized (entity.getLock()) {
             Consumption consumption = prepareConsumption(recipe);
             if (consumption == null) return;
-            consumeIngredientsInternal(consumption, world, blockLoc);
+            remainders = consumeIngredientsInternal(consumption);
         }
         entity.syncWorldlyContainer();
+        ejectRemainders(world, blockLoc, remainders);
     }
 
     // Caller must hold the entity's inventory monitor (used both by consumeIngredients and by the
@@ -71,7 +73,7 @@ public class CookingPotCraftingHandler {
     record Consumption(int[] amounts, List<ItemStack> remainders) {}
 
     // Preparation and application must share the inventory lock with result insertion.
-    void consumeIngredientsInternal(Consumption consumption, World world, Location blockLoc) {
+    List<ItemStack> consumeIngredientsInternal(Consumption consumption) {
         ItemStack[] inventory = entity.getInventoryInternal();
         int[] slots = entity.getLayout().inputSlots();
         int[] consume = consumption.amounts();
@@ -88,9 +90,7 @@ public class CookingPotCraftingHandler {
             }
         }
 
-        if (world != null && blockLoc != null && !consumption.remainders().isEmpty()) {
-            ejectRemainders(world, blockLoc, consumption.remainders());
-        }
+        return consumption.remainders();
     }
 
     /**
@@ -108,7 +108,8 @@ public class CookingPotCraftingHandler {
         return CookingPotIngredientRemainders.getRemainder(item, 1);
     }
 
-    private void ejectRemainders(World world, Location blockLoc, List<ItemStack> remainders) {
+    void ejectRemainders(World world, Location blockLoc, List<ItemStack> remainders) {
+        if (world == null || blockLoc == null || remainders.isEmpty()) return;
         BlockFace facing = CustomBlockUtils.getFacing(blockLoc.getBlock());
         BlockFace eject = counterClockwise(facing);
         if (eject == null) {

@@ -158,6 +158,7 @@
   "gui.editor.feedback.no_input": "配方需要一个输入物。",
   "gui.editor.feedback.no_result": "配方需要一个成品。",
   "gui.editor.feedback.too_many_ingredients": "该配方有 %s 个原料，但只显示 %s 个槽位；多余原料无法在此编辑。",
+  "gui.editor.feedback.recipe_oversized_readonly": "配方的工具或产物超出编辑器格数，只能查看。",
   "gui.editor.feedback.too_many_results": "该配方有 %s 个产物，但只显示 %s 个槽位；多余产物无法在此编辑。",
   "gui.editor.feedback.saved": "已保存配方 %s 并重载。",
   "gui.editor.feedback.save_failed": "保存配方失败（详见控制台）。",

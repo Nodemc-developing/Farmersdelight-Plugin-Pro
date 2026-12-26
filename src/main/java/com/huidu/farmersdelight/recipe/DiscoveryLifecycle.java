@@ -15,6 +15,10 @@ final class DiscoveryLifecycle {
         return token;
     }
 
+    synchronized boolean tracked(UUID player) {
+        return versions.containsKey(player);
+    }
+
     synchronized boolean current(UUID player, long token) {
         return java.util.Objects.equals(versions.get(player), token);
     }

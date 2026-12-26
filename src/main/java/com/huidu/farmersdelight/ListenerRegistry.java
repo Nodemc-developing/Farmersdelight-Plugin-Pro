@@ -8,6 +8,9 @@ import com.huidu.farmersdelight.i18n.I18n;
 import com.huidu.farmersdelight.listener.AchievementListener;
 import com.huidu.farmersdelight.listener.BackstabListener;
 import com.huidu.farmersdelight.listener.BlockBreakListener;
+import com.huidu.farmersdelight.loot.BurningDeathTracker;
+import com.huidu.farmersdelight.util.InventoryViewerTracker;
+import com.huidu.farmersdelight.listener.PackedPotServingListener;
 import com.huidu.farmersdelight.listener.BlockPlaceListener;
 import com.huidu.farmersdelight.listener.ChunkLoadListener;
 import com.huidu.farmersdelight.listener.CraftEngineWatchdogListener;
@@ -100,10 +103,13 @@ final class ListenerRegistry {
                 new CraftEngineWatchdogListener(plugin),
                 new RecipeDiscoveryListener(plugin),
                 new BlockBreakListener(plugin),
+                new BurningDeathTracker(plugin),
+                new InventoryViewerTracker(),
+                new PackedPotServingListener(),
                 new BlockPlaceListener(plugin),
                 new SkilletPlaceListener(plugin),
                 new SkilletLifecycleListener(plugin),
-                new ToolAttackListener(),
+                new ToolAttackListener(plugin),
                 new RottenTomatoListener(plugin),
                 new CuttingBoardInteractListener(plugin),
                 new CuttingBoardDispenseListener(plugin),
@@ -416,6 +422,8 @@ final class ListenerRegistry {
     void stop() {
         HandlerList.unregisterAll((Plugin) plugin);
         RicePlantListener.shutdownActive();
+        BurningDeathTracker.clear();
+        InventoryViewerTracker.clear();
         if (ropeBlockListener != null) {
             ropeBlockListener.shutdown();
         }

@@ -1,6 +1,7 @@
 package com.huidu.farmersdelight.recipe;
 
 import com.huidu.farmersdelight.FarmersDelightPlugin;
+import com.huidu.farmersdelight.api.util.ShutdownGate;
 import com.huidu.farmersdelight.api.config.ConfigSectionReader;
 import com.huidu.farmersdelight.i18n.I18n;
 import com.huidu.farmersdelight.api.recipe.IngredientMatching;
@@ -37,7 +38,6 @@ public class CookingPotRecipeManager {
 
     private final FarmersDelightPlugin plugin;
     private static final int MAX_CACHE_SIZE = 2048;
-    private final VanillaTagItemIdCache vanillaItemIdsByTagCache;
     private volatile Snapshot snapshot = Snapshot.empty();
     private volatile YamlConfiguration lastFileDocument;
     private volatile RecipeParseCache<CookingPotRecipe> parsedRecipes;
@@ -139,7 +139,6 @@ public class CookingPotRecipeManager {
 
     public CookingPotRecipeManager(FarmersDelightPlugin plugin) {
         this.plugin = plugin;
-        this.vanillaItemIdsByTagCache = new VanillaTagItemIdCache(plugin);
     }
 
     public void loadRecipes() {
@@ -297,7 +296,7 @@ public class CookingPotRecipeManager {
     }
 
     private void afterPublication() {
-        RuntimeSnapshotPublication.afterCommit(vanillaItemIdsByTagCache, vanillaItemIdsByTagCache::clear);
+        RuntimeSnapshotPublication.afterCommit(ItemUtils.class, ItemUtils::clearVanillaTagIds);
         RuntimeSnapshotPublication.afterCommit(com.huidu.farmersdelight.gui.GuiCacheInvalidator.class,
                 com.huidu.farmersdelight.gui.GuiCacheInvalidator::clearRecipeDisplayCaches);
         RuntimeSnapshotPublication.afterCommit(RecipeItemCodec.class, RecipeItemCodec::clearDecodeCache);
@@ -1074,42 +1073,14 @@ public class CookingPotRecipeManager {
             }
             return false;
         } else if (ingredient instanceof RecipeIngredient.Tag tagIngredient) {
-            String vanillaId = ItemUtils.getVanillaMaterialItemId(item);
-
-            for (Key excluded : tagIngredient.excludedItems()) {
-                if (input.matches(excluded.toString())) return false;
-            }
-
-            Set<String> itemTags = ItemUtils.getItemTagIds(item, input.identity());
-            if (itemTags.contains(tagIngredient.key().toString())) {
-                for (Key excludedTag : tagIngredient.excludedTags()) {
-                    if (itemTags.contains(excludedTag.toString())) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-
-            Set<String> vanillaTags = getVanillaItemIdsByTag(tagIngredient.key());
-            boolean matchesBase = vanillaId != null && (vanillaTags.contains(vanillaId)
-                    || ItemUtils.matchesVanillaItemTag(item, tagIngredient.key(),
-                    tagIngredient.excludedItems(), tagIngredient.excludedTags()));
-            if (!matchesBase) {
-                return false;
-            }
-            for (Key excludedTag : tagIngredient.excludedTags()) {
-                boolean blocked = vanillaId != null && getVanillaItemIdsByTag(excludedTag).contains(vanillaId);
-                if (blocked) {
-                    return false;
-                }
-            }
-            return true;
+            return ItemUtils.matchesItemTag(item, input.identity(), tagIngredient.key(),
+                    tagIngredient.excludedItems(), tagIngredient.excludedTags());
         }
         return false;
     }
 
     public Set<String> getVanillaItemIdsByTag(Key tagKey) {
-        return vanillaItemIdsByTagCache.getIds(tagKey);
+        return ItemUtils.getCeVanillaItemIdsByTag(tagKey);
     }
 
     private String getItemKey(ItemStack item) {
@@ -1277,6 +1248,7 @@ public class CookingPotRecipeManager {
         try {
             plugin.scheduler().runLater(() -> {
                 externalRepublishScheduled.set(false);
+                if (ShutdownGate.isClosing(plugin)) return;
                 plugin.reloadEditedRecipeFilesAsync().whenComplete((ignored, failure) -> {
                     if (failure != null && plugin.isEnabled()) plugin.getLogger().log(java.util.logging.Level.WARNING,
                             "External recipe catalog publication failed; previous recipes remain active", failure);

@@ -72,7 +72,7 @@ public class StoveManager {
     // Blocked-above freshness lives on StoveData (tick-stamp TTL + event invalidation); this constant
     // is the recheck period for non-event shape changes (pistons, falling blocks), ~30s at 20 TPS.
     private static final long BLOCKED_RECHECK_TICKS = 600L;
-    private final Set<Location> scheduledStoveTicks = ConcurrentHashMap.newKeySet();
+    private final InFlightGuard<Location> scheduledStoveTicks = new InFlightGuard<>(10_000_000_000L);
     private final AtomicLong tickLocationsVersion = new AtomicLong();
     private volatile List<Location> tickLocationsSnapshot = List.of();
     private volatile long tickLocationsSnapshotVersion = -1L;
@@ -377,11 +377,13 @@ public class StoveManager {
         if (stove != null) {
             visualManager.cleanupAllVisuals(stove);
             if (shouldDropItems) {
+                List<ItemStack> contents = new ArrayList<>();
                 for (ItemStack item : stove.items) {
                     if (item != null && !item.getType().isAir()) {
-                        normalized.getWorld().dropItemNaturally(dropLocation, item.clone());
+                        contents.add(item);
                     }
                 }
+                com.huidu.farmersdelight.storage.StationDropRecovery.deliver(plugin, dropLocation, contents);
             }
         }
         // Only clean up when a stove actually exists (in memory), to avoid a wasted CEWorld dirty mark on every normal block break.
@@ -453,7 +455,7 @@ public class StoveManager {
             StoveData stove = stoves.remove(location);
             if (stove != null) {
                 removedAny = true;
-                scheduledStoveTicks.remove(location);
+                scheduledStoveTicks.release(location);
                 visualManager.cleanupAllVisuals(stove);
             }
         }
@@ -656,7 +658,7 @@ public class StoveManager {
         Location normalized = ManagerSupport.normalize(location);
         StoveData removed = stoves.remove(normalized);
         if (removed != null) {
-            scheduledStoveTicks.remove(normalized);
+            scheduledStoveTicks.release(normalized);
             locationIndex.remove(normalized);
             markTickLocationsDirty();
         }
@@ -744,19 +746,21 @@ public class StoveManager {
             return;
         }
 
-        if (!scheduledStoveTicks.add(location)) {
-            return;
-        }
+        long claim = scheduledStoveTicks.tryAdd(location, System.nanoTime());
+        if (claim == 0L) return;
         try {
-            plugin.scheduler().runAt(location, () -> {
+            boolean accepted = plugin.scheduler().tryRunAt(location.getWorld(), location.getBlockX() >> 4,
+                    location.getBlockZ() >> 4, () -> {
                 try {
-                    tickStove(location, stove);
+                    if (scheduledStoveTicks.owns(location, claim)) tickStove(location, stove);
                 } finally {
-                    scheduledStoveTicks.remove(location);
+                    scheduledStoveTicks.complete(location, claim);
                 }
             });
-        } catch (RuntimeException e) {
-            scheduledStoveTicks.remove(location);
+            if (!accepted) scheduledStoveTicks.complete(location, claim);
+        } catch (RuntimeException | LinkageError failure) {
+            scheduledStoveTicks.complete(location, claim);
+            throw failure;
         }
     }
 
@@ -817,7 +821,7 @@ public class StoveManager {
         }
         if (stove.blockedAbove) {
             debug(() -> "tick remove: stove blocked above, ejecting all items at " + formatLocation(location));
-            ejectAllItems(location, stove);
+            if (!ejectAllItems(location, stove)) return;
             visualManager.cleanupAllVisuals(stove);
             removeStoredData(location);
             removeTrackedStove(location);
@@ -928,7 +932,10 @@ public class StoveManager {
                         crackleSound = getCrackleSound(state);
                         crackleResolved = true;
                     }
-                    SoundUtils.play(nearbyViewers, location, crackleSound, Sound.BLOCK_CAMPFIRE_CRACKLE, crackleVolume, cracklePitch);
+                    String sound = crackleSound;
+                ManagerSupport.runForViewerWithin(plugin.scheduler(), world, nearbyViewers, location, viewDsq,
+                        viewer -> SoundUtils.play(viewer, location, sound, Sound.BLOCK_CAMPFIRE_CRACKLE,
+                                org.bukkit.SoundCategory.BLOCKS, crackleVolume, cracklePitch));
                 }
                 if (finished) {
                     int finishedSlot = i;
@@ -999,6 +1006,7 @@ public class StoveManager {
         UUID ownerId;
         String ownerName;
         float experience;
+        SlotState previous;
         // Slot state is read and cleared under the per-stove monitor: a concurrent interaction claims its slot
         // under the same monitor, so without it this clear could drop an item a player just inserted.
         synchronized (stove) {
@@ -1013,48 +1021,62 @@ public class StoveManager {
             experience = recipe != null ? recipe.getExperience() : 0.0F;
             ownerId = stove.ownerIds[slot];
             ownerName = stove.ownerNames[slot];
+            previous = captureSlot(stove, slot);
 
-            stove.items[slot] = null;
-            stove.cookingTime[slot] = 0;
-            stove.maxTime[slot] = defaultCookTime;
-            stove.ownerIds[slot] = null;
-            stove.ownerNames[slot] = null;
+            clearSlot(stove, slot);
         }
 
-        if (result != null && !result.getType().isAir()) {
-            if (ownerId != null) {
-                Bukkit.getPluginManager().callEvent(new ProfessionCookingExperienceEvent(
-                        ownerId,
-                        ownerName,
-                        "stove",
-                        result,
-                        experience,
-                        location
-                ));
-            }
-            location.getWorld().dropItemNaturally(location.clone().add(0.5, 1.0, 0.5), result.clone());
-        }
+        // The drop is the last thing that happens: the slot is written away before the finished item reaches the
+        // world, so a failure in the display or the write puts the finished slot back and the next tick tries
+        // again instead of handing the same result out twice.
+        applySlotStep(stove, slot, previous, () -> {
+            visualManager.removeVisual(location, stove, slot);
 
-        visualManager.removeVisual(location, stove, slot);
+            // Mark unconditionally: with other slots still occupied the disk copy would otherwise keep the
+            // finished slot until the next unrelated write, and a crash would restore the already-dropped item.
+            markStoveDirty(location);
 
-        // Mark unconditionally: with other slots still occupied the disk copy would otherwise keep the
-        // finished slot until the next unrelated write, and a crash would restore the already-dropped item.
-        markStoveDirty(location);
-    }
-
-    private void ejectAllItems(Location location, StoveData stove) {
-        List<ItemStack> ejected = new ArrayList<>(SLOT_COUNT);
-        synchronized (stove) {
-            for (int i = 0; i < SLOT_COUNT; i++) {
-                if (stove.items[i] != null && !stove.items[i].getType().isAir()) {
-                    ejected.add(stove.items[i].clone());
-                    clearSlot(stove, i);
+            if (result != null && !result.getType().isAir()) {
+                if (!ItemDelivery.tryDrop(location.getWorld(),
+                        location.clone().add(0.5, 1.0, 0.5), result)) {
+                    throw new IllegalStateException("The stove result drop was refused at " + location);
+                }
+                if (ownerId != null) {
+                    try {
+                        Bukkit.getPluginManager().callEvent(new ProfessionCookingExperienceEvent(
+                                ownerId, ownerName, "stove", result, experience, location));
+                    } catch (RuntimeException | LinkageError failure) {
+                        plugin.getLogger().warning("Could not settle stove cooking experience at "
+                                + location + ": " + failure.getMessage());
+                    }
                 }
             }
+        }, () -> repairSlotDisplay(location, stove, slot, previous));
+    }
+
+    private boolean ejectAllItems(Location location, StoveData stove) {
+        boolean allDelivered = true;
+        Location dropAt = location.clone().add(0.5, 1.0, 0.5);
+        for (int slot = 0; slot < SLOT_COUNT; slot++) {
+            SlotState previous;
+            synchronized (stove) {
+                ItemStack stored = stove.items[slot];
+                if (stored == null || stored.getType().isAir()) continue;
+                previous = captureSlot(stove, slot);
+            }
+            if (!ItemDelivery.tryDrop(location.getWorld(), dropAt, previous.item())) {
+                allDelivered = false;
+                continue;
+            }
+            synchronized (stove) {
+                if (stove.items[slot] != null && stove.items[slot].isSimilar(previous.item())
+                        && stove.items[slot].getAmount() == previous.item().getAmount()) {
+                    clearSlot(stove, slot);
+                }
+            }
+            markStoveDirty(location);
         }
-        for (ItemStack item : ejected) {
-            location.getWorld().dropItemNaturally(location.clone().add(0.5, 1.0, 0.5), item);
-        }
+        return allDelivered;
     }
 
     /** Clears one slot's item, timer and owner attribution; shared by every path that removes a slot. */
@@ -1064,6 +1086,62 @@ public class StoveManager {
         stove.maxTime[slot] = defaultCookTime;
         stove.ownerIds[slot] = null;
         stove.ownerNames[slot] = null;
+    }
+
+    // Everything one slot holds, captured before a change so a failure in the display, the persistence step or
+    // the hand-over can put the slot back exactly as it was.
+    record SlotState(ItemStack item, int cookingTime, int maxTime, UUID ownerId, String ownerName) {
+    }
+
+    static SlotState captureSlot(StoveData stove, int slot) {
+        return new SlotState(stove.items[slot], stove.cookingTime[slot], stove.maxTime[slot],
+                stove.ownerIds[slot], stove.ownerNames[slot]);
+    }
+
+    static void restoreSlot(StoveData stove, int slot, SlotState previous) {
+        stove.items[slot] = previous.item();
+        stove.cookingTime[slot] = previous.cookingTime();
+        stove.maxTime[slot] = previous.maxTime();
+        stove.ownerIds[slot] = previous.ownerId();
+        stove.ownerNames[slot] = previous.ownerName();
+    }
+
+    /**
+     * Runs the display, persistence and hand-over step of one slot change and undoes the change when that step
+     * fails. The step is fallible: CraftEngine throws while it resolves a block entity during a reload, and a
+     * slot change that survived the failure would leave the item in the stove and in the hand at the same time.
+     * The repair runs after the slot is back exactly as it was and must not throw; the failure that started this
+     * is always the one that propagates.
+     */
+    static void applySlotStep(StoveData stove, int slot, SlotState previous, Runnable step, Runnable repair) {
+        try {
+            step.run();
+        } catch (RuntimeException | LinkageError failure) {
+            synchronized (stove) {
+                restoreSlot(stove, slot, previous);
+            }
+            repair.run();
+            throw failure;
+        }
+    }
+
+    /**
+     * Puts one slot's display and stored copy back in line with the state it was rolled back to. Both are best
+     * effort: the rolled-back slot is what the next save writes, so a repeated failure here only leaves the
+     * display stale until the next visual refresh.
+     */
+    private void repairSlotDisplay(Location location, StoveData stove, int slot, SlotState previous) {
+        try {
+            if (previous.item() == null || previous.item().getType().isAir()) {
+                visualManager.removeVisual(location, stove, slot);
+            } else {
+                visualManager.createVisual(location, stove, slot,
+                        CustomBlockUtils.getFacing(location.getBlock()).getOppositeFace());
+            }
+            markStoveDirty(location);
+        } catch (RuntimeException | LinkageError repeated) {
+            debug(() -> "slot repair failed at " + formatLocation(location) + ": " + repeated);
+        }
     }
 
     private void spawnCookingParticles(List<Player> viewers, Location location, int slot, BlockFace facing) {
@@ -1106,18 +1184,11 @@ public class StoveManager {
             }
 
             toReturn = item.clone();
+            if (!ItemDelivery.tryGiveOrDrop(player, location.clone().add(0.5, 1.0, 0.5), toReturn)) return false;
             clearSlot(stove, slot);
         }
         visualManager.removeVisual(location, stove, slot);
 
-        if (player.getInventory().getItemInMainHand().getType().isAir()) {
-            player.getInventory().setItemInMainHand(toReturn);
-        } else {
-            ItemDelivery.giveOrDrop(player, location.clone().add(0.5, 1.0, 0.5), toReturn);
-        }
-
-        // Mark unconditionally: with other slots still occupied the disk copy would otherwise keep the
-        // retrieved slot until the next unrelated write, and a crash would duplicate the taken item.
         markStoveDirty(location);
         location.getWorld().playSound(location, Sound.ENTITY_ITEM_PICKUP, 0.8f, 1.0f);
         return true;

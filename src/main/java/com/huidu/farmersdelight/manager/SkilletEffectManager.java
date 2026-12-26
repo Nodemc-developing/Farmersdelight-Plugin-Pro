@@ -151,9 +151,10 @@ public class SkilletEffectManager {
             }
             if (sizzle && chunkBudget.get() < chunkEffectBudgetLimit) {
                 ToolSoundTable.Entry sound = configuredSizzle;
-                SoundUtils.play(nearbyViewers, location,
-                        sound.soundKey() == null ? getSizzleSound(carrierState) : sound.soundKey(),
-                        Sound.BLOCK_CAMPFIRE_CRACKLE, sound.volume(), sound.pitch());
+                String key = sound.soundKey() == null ? getSizzleSound(carrierState) : sound.soundKey();
+                ManagerSupport.runForViewerWithin(plugin.scheduler(), world, nearbyViewers, location,
+                        effectViewerDistanceSquared, viewer -> SoundUtils.play(viewer, location, key,
+                                Sound.BLOCK_CAMPFIRE_CRACKLE, org.bukkit.SoundCategory.BLOCKS, sound.volume(), sound.pitch()));
                 chunkBudget.incrementAndGet();
             }
         } finally {

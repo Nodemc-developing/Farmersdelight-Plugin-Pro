@@ -60,6 +60,7 @@ public class CookingPotGui extends AbstractInventoryGui {
     private final CookingPotBlockBehavior blockBehavior;
     private final GuiConfig config;
     private final CookingPotItemDistributor itemDistributor;
+    private final CookingPotLayout openedLayout;
     private final CookingPotOutputTaker outputTaker;
 
     private final int[] ingredientSlots;
@@ -115,7 +116,7 @@ public class CookingPotGui extends AbstractInventoryGui {
         this.recipeSlot = config.getRecipeSlot();
         this.slotMapping = new HashMap<>();
         this.writableSlotMapping = new HashMap<>();
-        CookingPotLayout layout = blockEntity.getLayout();
+        CookingPotLayout layout = openedLayout = blockEntity.getLayout();
         mapSlots(ingredientSlots, layout.inputSlots(), true);
         mapSlots(containerSlots, layout.containerSlots(), true);
         mapSlots(bufferSlots, layout.pendingOutputSlots(), false);
@@ -124,7 +125,7 @@ public class CookingPotGui extends AbstractInventoryGui {
         this.inventory = Bukkit.createInventory(this, config.getSize(), resolveTitleComponent());
         this.itemDistributor = new CookingPotItemDistributor(blockEntity, plugin, inventory,
                 writableSlotMapping, ingredientSlots, containerSlots, this::writeWritableSlot);
-        this.outputTaker = new CookingPotOutputTaker(blockEntity, plugin, slotMapping);
+        this.outputTaker = new CookingPotOutputTaker(blockEntity, slotMapping);
     }
 
     @Override
@@ -154,7 +155,7 @@ public class CookingPotGui extends AbstractInventoryGui {
     }
 
     private void tick() {
-        if (closed) return;
+        if (closed || !ensureOwner()) return;
 
         // The tick callback runs on the VIEWER's region/entity thread (GuiTickManager uses
         // runForEntity). Reading the pot block here would be cross-region access on Folia,
@@ -483,20 +484,34 @@ public class CookingPotGui extends AbstractInventoryGui {
         }
     }
 
+    private boolean ownsCurrentPot() {
+        return plugin.scheduler().isOwnedByCurrentRegion(cookingPotLocation)
+                && openedLayout.equals(blockEntity.getLayout())
+                && CookingPotBlockBehavior.getBlockEntity(world, blockEntity.getPosKey()) == blockEntity;
+    }
+
+    private boolean ensureOwner() {
+        if (ownsCurrentPot()) return true;
+        close();
+        closeViewerInventory();
+        return false;
+    }
+
     private void syncToBlockEntity() {
+        if (!ownsCurrentPot()) return;
         // Only write the slots the player actively mutated since the last sync. Skipping clean slots
         // is what prevents the GUI's pre-modification snapshot from clobbering cook-tick mutations
         // (e.g. ingredients consumed / result deposited) that happened during the click handler.
-        if (!dirtyWritableSlots.isEmpty()) {
+        blockEntity.withInventoryLock(() -> {
+            if (!openedLayout.equals(blockEntity.getLayout())) return;
             for (int guiSlot : dirtyWritableSlots) {
                 Integer entitySlot = writableSlotMapping.get(guiSlot);
                 if (entitySlot == null) continue;
-                ItemStack item = inventory.getItem(guiSlot);
-                blockEntity.setInventorySlot(entitySlot, cloneOrNull(item));
+                blockEntity.setInventorySlot(entitySlot, cloneOrNull(inventory.getItem(guiSlot)));
             }
             dirtyWritableSlots.clear();
-        }
-        blockEntity.tryMovePendingToOutput();
+            blockEntity.tryMovePendingToOutput();
+        });
         if (world != null && blockEntity.getPosKey() != null) {
             TickManager tickManager = plugin.getTickManager();
             if (tickManager != null) {
@@ -532,7 +547,7 @@ public class CookingPotGui extends AbstractInventoryGui {
 
     void onClick(InventoryClickEvent event) {
         if (event.getInventory().getHolder() != this) return;
-        if (closed) {
+        if (closed || !ensureOwner()) {
             event.setCancelled(true);
             return;
         }
@@ -605,14 +620,8 @@ public class CookingPotGui extends AbstractInventoryGui {
                 return;
             }
 
-            ItemStack[] taken = {null};
-            blockEntity.withInventoryLock(() -> {
-                if (!closed) taken[0] = outputTaker.takeOutputFromSlot(player, rawSlot, requestedAmount);
-            });
-            ItemStack outputItem = taken[0];
+            ItemStack outputItem = outputTaker.takeAndDeliver(event, player, rawSlot, requestedAmount);
             if (outputItem != null && !outputItem.getType().isAir()) {
-                outputTaker.deliverOutputToPlayer(event, player, outputItem);
-                outputTaker.applyOutputExperienceReward(player, outputItem);
                 player.playSound(player.getLocation(), Sound.ENTITY_ITEM_PICKUP, 1.0f, 1.0f);
                 Bukkit.getPluginManager().callEvent(new FarmersDelightProduceEvent(
                         player.getUniqueId(), "cooking_pot", outputItem, cookingPotLocation));
@@ -672,7 +681,7 @@ public class CookingPotGui extends AbstractInventoryGui {
     @Override
     public void onDrag(InventoryDragEvent event) {
         if (event.getInventory().getHolder() != this) return;
-        if (closed) {
+        if (closed || !ensureOwner()) {
             event.setCancelled(true);
             return;
         }

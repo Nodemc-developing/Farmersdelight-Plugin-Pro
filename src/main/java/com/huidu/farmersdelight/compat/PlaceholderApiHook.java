@@ -18,6 +18,11 @@ public final class PlaceholderApiHook extends PlaceholderExpansion {
 
     private final FarmersDelightPlugin plugin;
 
+    public static Runnable registerFor(FarmersDelightPlugin plugin) {
+        PlaceholderApiHook hook = new PlaceholderApiHook(plugin);
+        return hook.register() ? hook::unregisterExpansion : null;
+    }
+
     public PlaceholderApiHook(FarmersDelightPlugin plugin) {
         this.plugin = plugin;
     }
@@ -42,6 +47,15 @@ public final class PlaceholderApiHook extends PlaceholderExpansion {
     @Override
     public boolean persist() {
         return true;
+    }
+
+    /** Stops PAPI callbacks once the plugin is disabled; a disabled plugin must not keep its classloader alive. */
+    public void unregisterExpansion() {
+        try {
+            unregister();
+        } catch (RuntimeException | LinkageError ignored) {
+            // The expansion is already gone (PAPI disabled, reload race); nothing left to release.
+        }
     }
 
     @Override

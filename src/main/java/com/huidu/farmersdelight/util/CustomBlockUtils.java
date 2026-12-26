@@ -1,5 +1,7 @@
 package com.huidu.farmersdelight.util;
 
+import com.huidu.farmersdelight.FarmersDelightPlugin;
+import net.momirealms.craftengine.core.world.BlockPos;
 import net.momirealms.craftengine.bukkit.api.CraftEngineBlocks;
 import net.momirealms.craftengine.bukkit.world.BukkitWorldManager;
 import net.momirealms.craftengine.core.block.ImmutableBlockState;
@@ -29,6 +31,11 @@ import java.util.function.Consumer;
 public final class CustomBlockUtils {
 
     private CustomBlockUtils() {
+    }
+
+    public static boolean ownsBlockRegion(FarmersDelightPlugin plugin, World world, BlockPos pos) {
+        return plugin != null && world != null && pos != null && plugin.scheduler() != null
+                && plugin.scheduler().isOwnedByCurrentRegion(new Location(world, pos.x(), pos.y(), pos.z()));
     }
 
     public static ImmutableBlockState getState(Block block) {

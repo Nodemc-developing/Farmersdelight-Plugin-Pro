@@ -1000,3 +1000,78 @@ vanilla_loots:
               functions:
                 []
               weight: 2
+  farmersdelight:cake_slices_from_knife:
+    type: block
+    target: minecraft:cake
+    overwrite: items
+    conditions:
+      - type: farmersdelight:is_knife
+    loot:
+      pools:
+        - rolls: 1
+          entries:
+            - type: alternatives
+              children:
+                - type: item
+                  item: farmersdelight:cake_slice
+                  conditions:
+                    - type: match_block_property
+                      properties:
+                        bites: "0"
+                  functions:
+                    - type: set_count
+                      count: 7
+                - type: item
+                  item: farmersdelight:cake_slice
+                  conditions:
+                    - type: match_block_property
+                      properties:
+                        bites: "1"
+                  functions:
+                    - type: set_count
+                      count: 6
+                - type: item
+                  item: farmersdelight:cake_slice
+                  conditions:
+                    - type: match_block_property
+                      properties:
+                        bites: "2"
+                  functions:
+                    - type: set_count
+                      count: 5
+                - type: item
+                  item: farmersdelight:cake_slice
+                  conditions:
+                    - type: match_block_property
+                      properties:
+                        bites: "3"
+                  functions:
+                    - type: set_count
+                      count: 4
+                - type: item
+                  item: farmersdelight:cake_slice
+                  conditions:
+                    - type: match_block_property
+                      properties:
+                        bites: "4"
+                  functions:
+                    - type: set_count
+                      count: 3
+                - type: item
+                  item: farmersdelight:cake_slice
+                  conditions:
+                    - type: match_block_property
+                      properties:
+                        bites: "5"
+                  functions:
+                    - type: set_count
+                      count: 2
+                - type: item
+                  item: farmersdelight:cake_slice
+                  conditions:
+                    - type: match_block_property
+                      properties:
+                        bites: "6"
+                  functions:
+                    - type: set_count
+                      count: 1

@@ -258,6 +258,8 @@ console:
     jvm_locale_missing: "No installed language matches JVM locale {locale}, using {fallback}."
     invalid_code: "Invalid language code format: {locale}"
   plugin:
+    item_delivery_failed: "Could not drop an item for {player} at {pos}: {error}"
+    item_delivery_refused: "An item could not be delivered to {player} at {pos} ({item}): the inventory was full and the drop was refused. Check plugins that block item spawns in this area."
     debug_tools_build: "This Farmersdelight-Plugin-Pro build includes debug tools and test-only command paths."
     folia_scheduler: "Folia scheduler detected; Farmersdelight-Plugin-Pro will route scheduled work through region/global schedulers."
     proxy_display_enabled: "CraftEngine proxy item displays enabled for stove and skillet."

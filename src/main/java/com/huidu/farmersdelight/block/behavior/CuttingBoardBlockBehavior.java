@@ -316,7 +316,13 @@ public class CuttingBoardBlockBehavior extends FarmersDelightBlockBehavior imple
 
             for (Map.Entry<BlockPosKey, CuttingBoardBlockEntity> posEntry : worldEntry.getValue().entrySet()) {
                 BlockPosKey posKey = posEntry.getKey();
-                saveBlockEntityData(world, posKey);
+                try {
+                    saveBlockEntityData(world, posKey);
+                } catch (RuntimeException | LinkageError failure) {
+                    // One broken board must not abort the rest of the shutdown batch.
+                    org.bukkit.Bukkit.getLogger().log(java.util.logging.Level.WARNING,
+                            "Failed to save FarmersDelight cutting board at " + posKey, failure);
+                }
             }
         }
     }
@@ -327,7 +333,12 @@ public class CuttingBoardBlockBehavior extends FarmersDelightBlockBehavior imple
             if (world == null) continue;
 
             for (BlockPosKey posKey : worldEntry.getValue().keySet()) {
-                markBlockEntityDirty(world, posKey);
+                try {
+                    markBlockEntityDirty(world, posKey);
+                } catch (RuntimeException | LinkageError failure) {
+                    org.bukkit.Bukkit.getLogger().log(java.util.logging.Level.WARNING,
+                            "Failed to mark FarmersDelight cutting board dirty at " + posKey, failure);
+                }
             }
         }
     }
@@ -682,20 +693,24 @@ public class CuttingBoardBlockBehavior extends FarmersDelightBlockBehavior imple
         }
 
         if (blockEntity.hasItem() && mainHand.getType().isAir()) {
-            // Atomic getAndClear so two concurrent empty-hand right-clicks (different Folia regions) can't
-            // both observe hasItem == true and each take a clone of the same stored item.
             ItemStack storedItem;
+            boolean carved;
             synchronized (blockEntity) {
                 if (!blockEntity.hasItem()) {
                     return InteractionResult.PASS;
                 }
                 storedItem = blockEntity.getStoredItem();
+                carved = blockEntity.isItemCarved();
                 blockEntity.clearItem();
             }
-            removeStoredData(world, posKey);
-
-            if (storedItem != null && !storedItem.getType().isAir() && bukkitPlayer.getGameMode() != GameMode.CREATIVE) {
-                ItemDelivery.giveOrDrop(bukkitPlayer, posKey.toLocation(world).add(0.5, 0.2, 0.5), storedItem);
+            saveBlockEntityData(world, posKey);
+            if (storedItem != null && !storedItem.getType().isAir()
+                    && bukkitPlayer.getGameMode() != GameMode.CREATIVE
+                    && !ItemDelivery.tryGiveOrDrop(bukkitPlayer,
+                    posKey.toLocation(world).add(0.5, 0.2, 0.5), storedItem)) {
+                blockEntity.setStoredItem(storedItem, world, posKey, facing, carved);
+                saveBlockEntityData(world, posKey);
+                return InteractionResult.SUCCESS_AND_CANCEL;
             }
 
             // Sound config is cached on the plugin (reload-refreshed volatile); reading it here instead of
@@ -926,7 +941,7 @@ public class CuttingBoardBlockBehavior extends FarmersDelightBlockBehavior imple
         handleStateRemoval(args);
     }
 
-    private static void handleStateRemoval(Object[] args) {
+    private void handleStateRemoval(Object[] args) {
         if (args == null || args.length < 3) {
             return;
         }
@@ -940,6 +955,11 @@ public class CuttingBoardBlockBehavior extends FarmersDelightBlockBehavior imple
         CuttingBoardBlockEntity entity = getBlockEntity(world, posKey);
         if (entity == null) {
             return;
+        }
+        ItemStack stored = entity.getStoredItem();
+        if (plugin != null && stored != null && !stored.isEmpty()) {
+            Location at = posKey.toLocation(world).add(0.5, 0.5, 0.5);
+            com.huidu.farmersdelight.storage.StationDropRecovery.deliver(plugin, at, java.util.List.of(stored));
         }
         saveBlockEntityData(world, posKey);
         entity.removeDisplayEntity();
@@ -961,6 +981,9 @@ public class CuttingBoardBlockBehavior extends FarmersDelightBlockBehavior imple
             return null;
         }
 
+        if (!CustomBlockUtils.ownsBlockRegion(plugin, world, pos)) {
+            return null;
+        }
         CEWorld ceWorld = CustomBlockUtils.getCEWorld(world);
         if (ceWorld == null) {
             return null;

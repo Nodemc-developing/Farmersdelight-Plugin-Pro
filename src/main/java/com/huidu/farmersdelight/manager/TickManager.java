@@ -36,7 +36,7 @@ public class TickManager {
     private final ActiveWorkRegistry<ActiveBlock, ChunkKey, UUID> activeWork =
             new ActiveWorkRegistry<>(TickManager::chunkOf, ChunkKey::worldId);
     private static final int MARK_DRAIN_BUDGET = 1024;
-    private final Map<ChunkKey, Object> scheduledChunks = new ConcurrentHashMap<>();
+    private final InFlightGuard<ChunkKey> scheduledChunks = new InFlightGuard<>(10_000_000_000L);
     private final Map<ActiveBlock, CookingPotBlockEntityController> nativePots = new ConcurrentHashMap<>();
     private final GroupedEntryIndex<ActiveBlock, ChunkKey, ActiveBlock, CookingPotBlockEntityController> nativeIndex = new GroupedEntryIndex<>();
     private final Map<ChunkKey, Map<ActiveBlock, CookingPotBlockEntityController>> pendingNativeWakes = new ConcurrentHashMap<>();
@@ -465,7 +465,7 @@ public class TickManager {
         }
         ChunkKey chunk = new ChunkKey(world.getUID(), chunkX, chunkZ);
         activeWork.retireGroup(chunk);
-        scheduledChunks.remove(chunk);
+        scheduledChunks.release(chunk);
         pendingNativeWakes.remove(chunk);
         nativeIndex.group(chunk).forEach((key, controller) -> unregisterNativePot(world, key.posKey(), controller));
     }
@@ -483,7 +483,7 @@ public class TickManager {
         effectManager.cleanupWorld(worldId);
         if (plugin.particles() != null) plugin.particles().cleanupDensityWorld(worldId);
         activeWork.retireWorld(worldId);
-        scheduledChunks.keySet().removeIf(chunk -> chunk.worldId().equals(worldId));
+        scheduledChunks.releaseIf(chunk -> chunk.worldId().equals(worldId));
         for (ChunkKey chunk : nativeIndex.groups()) if (chunk.worldId().equals(worldId)) {
             pendingNativeWakes.remove(chunk);
             nativeIndex.group(chunk).forEach((key, controller) -> unregisterNativePot(key.world(), key.posKey(), controller));
@@ -617,24 +617,26 @@ public class TickManager {
         }
         for (var batch : batches.entrySet()) {
             ChunkKey chunk = batch.getKey();
-            Object token = new Object();
-            if (scheduledChunks.putIfAbsent(chunk, token) != null) {
+            long token = scheduledChunks.tryAdd(chunk, System.nanoTime());
+            if (token == 0L) {
                 coalescedChunkTasks.increment();
                 continue;
             }
             World world = batch.getValue().getFirst().key().world();
             try {
-                plugin.scheduler().runAt(world, chunk.x(), chunk.z(), () -> {
+                boolean accepted = plugin.scheduler().tryRunAt(world, chunk.x(), chunk.z(), () -> {
                     try {
+                        if (!scheduledChunks.owns(chunk, token)) return;
                         long tick = getCurrentTick();
                         for (var selection : batch.getValue()) processActiveBlockInRegion(selection, world, tick);
                     } finally {
-                        scheduledChunks.remove(chunk, token);
+                        scheduledChunks.complete(chunk, token);
                     }
                 });
-                submittedChunkTasks.increment();
+                if (accepted) submittedChunkTasks.increment();
+                else scheduledChunks.complete(chunk, token);
             } catch (RuntimeException rejected) {
-                scheduledChunks.remove(chunk, token);
+                scheduledChunks.complete(chunk, token);
             }
         }
     }
@@ -793,16 +795,7 @@ public class TickManager {
                     "inputs", entity.debugInputSummary()));
         }
 
-        if (recipe != null) {
-            // Restarts the bar when the matched recipe is a different dish than the one the progress was
-            // accumulated for (see beginCookingRecipe: the id survives the passes with no matching recipe).
-            entity.beginCookingRecipe(recipe.getId());
-            entity.setCookingDuration(recipe.getCookTime());
-
-            int newProgress = CookingPotBlockEntity.advanceOrDecayProgress(
-                    entity.getCookingProgress(), entity.getCookingDuration(), elapsedTicks, true);
-            entity.setCookingProgress(newProgress);
-            if (newProgress >= entity.getCookingDuration()) {
+        if (entity.advanceCooking(recipe, elapsedTicks)) {
                 Location blockLoc = ManagerSupport.toLocation(world, posKey);
                 if (blockLoc == null) {
                     unregisterCookingPotBlock(activeBlock, world, posKey);
@@ -813,10 +806,6 @@ public class TickManager {
                     // start the next batch.
                     recipe = entity.getCurrentRecipe();
                 }
-            }
-        } else if (entity.getCookingProgress() > 0) {
-            entity.setCookingProgress(CookingPotBlockEntity.advanceOrDecayProgress(
-                    entity.getCookingProgress(), entity.getCookingDuration(), elapsedTicks, false));
         }
 
         if (entity.getCookingProgress() > 0 && recipe != null) {

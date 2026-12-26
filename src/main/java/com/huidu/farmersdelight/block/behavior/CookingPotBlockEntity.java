@@ -7,20 +7,21 @@ import com.huidu.farmersdelight.recipe.CookingPotRecipe;
 import com.huidu.farmersdelight.util.BlockPosKey;
 import com.huidu.farmersdelight.util.ItemUtils;
 import net.momirealms.craftengine.core.world.BlockPos;
+import net.momirealms.craftengine.libraries.nbt.CompoundTag;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
-import org.bukkit.entity.ExperienceOrb;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.Objects;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+import java.util.function.ToDoubleFunction;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -39,12 +40,10 @@ public class CookingPotBlockEntity {
     private volatile ItemStack[] inventory;
     // Inventory version: incremented on every write to the inventory array, lets the GUI cheaply detect
     // "did the pot change" and skip a full input-slot rescan when unchanged. volatile so GUI threads see the latest value.
-    private volatile long inventoryVersion;
     private volatile long notifiedInventoryVersion = Long.MIN_VALUE;
-    // Written by the cook tick on the pot's region, drained by awardUsedRecipes on the taking player's
-    // region (a GUI viewer can stand in a different region). Concurrent map + atomic per-key removal so
-    // neither side can lose a craft or trip over a resize.
-    private final Map<String, Integer> usedRecipeTracker = new ConcurrentHashMap<>();
+    private volatile long inventoryVersion;
+    // Cooking, claims and persistence share inventoryLock so a save cannot capture a partial settlement.
+    private final Map<String, Integer> usedRecipeTracker = new HashMap<>();
     private final AtomicInteger cookingProgress = new AtomicInteger(0);
     private final AtomicInteger cookingDuration = new AtomicInteger(200);
     private final AtomicBoolean hasHeatSource = new AtomicBoolean(false);
@@ -61,6 +60,8 @@ public class CookingPotBlockEntity {
     private final AtomicReference<CookingPotRecipe> pendingCookStart = new AtomicReference<>(null);
     private final AtomicReference<ItemStack> mealContainerStack = new AtomicReference<>(null);
     private final Object inventoryLock = new Object();
+    // The source stays in the pot until the player's inventory or world accepts it.
+    private int reservedOutputSlot = -1;
     private final Object cookingLock = new Object();
     private final FarmersDelightPlugin plugin;
     private final CookingPotCraftingHandler craftingHandler;
@@ -78,7 +79,7 @@ public class CookingPotBlockEntity {
     }
 
     /**
-     * @param plugin the running plugin, or {@code null} in a unit test that does not exercise the plugin paths
+     * @param plugin the running plugin, or null in a unit test that does not exercise the plugin paths
      */
     public CookingPotBlockEntity(FarmersDelightPlugin plugin, BlockPosKey posKey, World world,
                                  CookingPotLayout layout, String recipeGroupId) {
@@ -114,7 +115,12 @@ public class CookingPotBlockEntity {
 
     public ItemStack[] getInventory() {
         synchronized (inventoryLock) {
-            return Arrays.copyOf(inventory, inventory.length);
+            ItemStack[] snapshot = new ItemStack[inventory.length];
+            for (int i = 0; i < inventory.length; i++) {
+                ItemStack stack = inventory[i];
+                snapshot[i] = stack == null ? null : stack.clone();
+            }
+            return snapshot;
         }
     }
 
@@ -139,59 +145,68 @@ public class CookingPotBlockEntity {
         applyLayout(behavior.getLayout(), behavior.getCustomRecipeGroupId());
     }
 
-    private void applyLayout(CookingPotLayout newLayout, String newRecipeGroupId) {
+    void applyLayout(CookingPotLayout newLayout, String newRecipeGroupId) {
         if (newLayout == null) {
             newLayout = CookingPotLayout.DEFAULT;
         }
-        List<ItemStack> overflow = new ArrayList<>();
         synchronized (inventoryLock) {
-            this.recipeGroupId = normalizeBlank(newRecipeGroupId);
-            if (this.layout.isDefault() == newLayout.isDefault()
-                    && this.layout.size() == newLayout.size()
-                    && Arrays.equals(this.layout.inputSlots(), newLayout.inputSlots())
-                    && Arrays.equals(this.layout.pendingOutputSlots(), newLayout.pendingOutputSlots())
-                    && Arrays.equals(this.layout.outputSlots(), newLayout.outputSlots())
-                    && Arrays.equals(this.layout.containerSlots(), newLayout.containerSlots())) {
-                this.layout = newLayout;
+            if (reservedOutputSlot >= 0) return;
+            String normalizedGroup = normalizeBlank(newRecipeGroupId);
+            boolean groupChanged = !Objects.equals(this.recipeGroupId, normalizedGroup);
+            if (this.layout.equals(newLayout)) {
+                this.recipeGroupId = normalizedGroup;
+                if (groupChanged) {
+                    resetRecipeGroup();
+                    bumpInventoryVersion();
+                }
                 return;
             }
-            ItemStack[] oldInventory = this.inventory;
-            this.layout = newLayout;
-            this.inventory = Arrays.copyOf(oldInventory, newLayout.size());
-            // A shrinking layout (recipe group change / config reload) drops the tail of the array.
-            // Hand those stacks back to the world instead of letting copyOf swallow them.
-            for (int i = newLayout.size(); i < oldInventory.length; i++) {
-                ItemStack orphan = oldInventory[i];
-                if (orphan != null && !orphan.getType().isAir()) {
-                    overflow.add(orphan.clone());
-                }
+            ItemStack[] migrated = this.layout.migrate(this.inventory, newLayout);
+            if (migrated == null) {
+                return;
             }
-            // Replacing the entire array is an inventory mutation; bump the version so GUIs rescan it.
-            inventoryVersion++;
+            this.recipeGroupId = normalizedGroup;
+            if (groupChanged) resetRecipeGroup();
+            this.layout = newLayout;
+            this.inventory = migrated;
+            bumpInventoryVersion();
         }
-        dropOverflow(overflow);
     }
 
-    // Spawns orphaned stacks above the pot on the pot's own region. Called outside the inventory lock:
-    // the world write must not happen while the lock is held, and it may need a region hop.
-    private void dropOverflow(List<ItemStack> overflow) {
-        if (overflow.isEmpty()) {
-            return;
-        }
-        World currentWorld = this.world;
-        if (currentWorld == null || plugin == null) {
-            return;
-        }
-        Location loc = new Location(currentWorld, posKey.x() + 0.5, posKey.y() + 1.0, posKey.z() + 0.5);
-        plugin.scheduler().runAt(loc, () -> {
-            for (ItemStack orphan : overflow) {
-                currentWorld.dropItemNaturally(loc, orphan);
-            }
-        });
+    private void resetRecipeGroup() {
+        cookingProgress.set(0);
+        progressRecipeId.set(null);
+        currentRecipe.set(null);
+        pendingCookStart.set(null);
     }
 
     public CookingPotLayout getLayout() {
         return layout;
+    }
+
+    void restoreInventory(CookingPotLayout savedLayout, ItemStack[] items, CompoundTag recipes,
+                          Progress progress, ItemStack container) {
+        synchronized (inventoryLock) {
+            if (reservedOutputSlot >= 0) throw new IllegalStateException("Cooking pot delivery in progress");
+            loadInventory(savedLayout, items);
+            loadUsedRecipes(recipes);
+            restoreProgress(progress);
+            mealContainerStack.set(container);
+        }
+        syncWorldlyContainer();
+    }
+
+    void loadInventory(CookingPotLayout savedLayout, ItemStack[] items) {
+        synchronized (inventoryLock) {
+            ItemStack[] migrated = savedLayout.equals(this.layout) ? items : savedLayout.migrate(items, this.layout);
+            if (migrated == null) {
+                this.layout = savedLayout;
+                this.inventory = items;
+            } else {
+                this.inventory = migrated;
+            }
+            bumpInventoryVersion();
+        }
     }
 
     public String getRecipeGroupId() {
@@ -203,13 +218,13 @@ public class CookingPotBlockEntity {
     }
 
     // Package-private so CookingPotCraftingHandler reuses the same validity guard on layout slots.
-    boolean isValidSlot(int slot) {
+    boolean isInvalidSlot(int slot) {
         return slot < 0 || slot >= inventory.length;
     }
 
     public ItemStack getInventorySlot(int slot) {
         synchronized (inventoryLock) {
-            if (isValidSlot(slot)) {
+            if (isInvalidSlot(slot)) {
                 return null;
             }
             return copyOrNull(inventory[slot]);
@@ -237,7 +252,7 @@ public class CookingPotBlockEntity {
 
     public void setInventorySlot(int slot, ItemStack item) {
         synchronized (inventoryLock) {
-            if (isValidSlot(slot)) {
+            if (isInvalidSlot(slot) || !isExternallyWritableSlot(slot)) {
                 return;
             }
             setSlot(slot, copyOrNull(item));
@@ -245,11 +260,20 @@ public class CookingPotBlockEntity {
         syncWorldlyContainer();
     }
 
-    public double getSlotExperience(int slot) {
-        return 0.0D;
+    /** Internal persistence/controller path that may restore every serialized slot role. */
+    void setInventorySlotInternal(int slot, ItemStack item) {
+        synchronized (inventoryLock) {
+            if (isInvalidSlot(slot) || reservedOutputSlot == slot) {
+                return;
+            }
+            setSlot(slot, copyOrNull(item));
+        }
+        syncWorldlyContainer();
     }
 
-    public void setSlotExperience(int slot, double experience) {
+    private boolean isExternallyWritableSlot(int slot) {
+        CookingPotLayout currentLayout = layout;
+        return currentLayout.isInputSlot(slot) || currentLayout.isContainerSlot(slot);
     }
 
     public List<ItemStack> getIngredientSlots() {
@@ -266,7 +290,7 @@ public class CookingPotBlockEntity {
                 return 0;
             }
             for (ItemStack item : inventory) {
-                // Amount-based empty check — see takeMealPortionWithExperience for rationale.
+                // Amount-based empty check — see extractMealPortion for rationale.
                 if (item == null || item.getType().isAir() || item.getAmount() <= 0) {
                     continue;
                 }
@@ -298,11 +322,11 @@ public class CookingPotBlockEntity {
             return -1;
         }
         for (int slot : slots) {
-            if (isValidSlot(slot)) {
+            if (isInvalidSlot(slot)) {
                 continue;
             }
             ItemStack item = inventory[slot];
-            // Amount-based empty check — see takeMealPortionWithExperience for rationale.
+            // Amount-based empty check — see extractMealPortion for rationale.
             if (item != null && item.getAmount() > 0) {
                 return slot;
             }
@@ -312,21 +336,6 @@ public class CookingPotBlockEntity {
 
     private boolean hasAnyItem(int[] slots) {
         return firstNonEmptySlot(slots) >= 0;
-    }
-
-    private boolean consumeOneFromSlots(int[] slots) {
-        int slot = firstNonEmptySlot(slots);
-        if (slot < 0) {
-            return false;
-        }
-        ItemStack item = inventory[slot];
-        if (item.getAmount() > 1) {
-            item.setAmount(item.getAmount() - 1);
-            bumpInventoryVersion();
-        } else {
-            setSlot(slot, null);
-        }
-        return true;
     }
 
     // Package-private so CookingPotCraftingHandler marks the chunk dirty after consuming ingredients.
@@ -352,7 +361,7 @@ public class CookingPotBlockEntity {
 
     public ItemStack insertIngredientStack(ItemStack item) {
         synchronized (inventoryLock) {
-            ItemStack remainder = insertIntoSlots(item, layout.inputSlots());
+            ItemStack remainder = insertIntoSlots(item, layout.inputSlotsInternal());
             syncWorldlyContainer();
             return remainder;
         }
@@ -360,7 +369,7 @@ public class CookingPotBlockEntity {
 
     public ItemStack insertContainerStack(ItemStack item) {
         synchronized (inventoryLock) {
-            ItemStack remainder = insertIntoSlots(item, layout.containerSlots());
+            ItemStack remainder = insertIntoSlots(item, layout.containerSlotsInternal());
             syncWorldlyContainer();
             return remainder;
         }
@@ -368,45 +377,38 @@ public class CookingPotBlockEntity {
 
     public ItemStack getMealDisplayItem() {
         synchronized (inventoryLock) {
-            return getFirstItem(layout.outputSlots());
+            return getFirstItem(layout.outputSlotsInternal());
         }
     }
 
     public ItemStack getPackedMealDisplayItem() {
         synchronized (inventoryLock) {
-            ItemStack pending = getFirstItem(layout.pendingOutputSlots());
-            return pending != null ? pending : getFirstItem(layout.outputSlots());
+            ItemStack pending = getFirstItem(layout.pendingOutputSlotsInternal());
+            return pending != null ? pending : getFirstItem(layout.outputSlotsInternal());
         }
     }
 
     public boolean hasMealDisplayItem() {
         synchronized (inventoryLock) {
-            return hasAnyItem(layout.outputSlots());
+            return hasAnyItem(layout.outputSlotsInternal());
         }
-    }
-
-    public void setMealDisplayItem(ItemStack item) {
-        synchronized (inventoryLock) {
-            addItemToSlots(layout.outputSlots(), item);
-        }
-        syncWorldlyContainer();
     }
 
     public ItemStack getPendingOutputItem() {
         synchronized (inventoryLock) {
-            return getFirstItem(layout.pendingOutputSlots());
+            return getFirstItem(layout.pendingOutputSlotsInternal());
         }
     }
 
     public boolean hasPendingOutput() {
         synchronized (inventoryLock) {
-            return hasAnyItem(layout.pendingOutputSlots());
+            return hasAnyItem(layout.pendingOutputSlotsInternal());
         }
     }
 
     public boolean hasInput() {
         synchronized (inventoryLock) {
-            for (int i : layout.inputSlots()) {
+            for (int i : layout.inputSlotsInternal()) {
                 ItemStack item = inventory[i];
                 if (item != null && !item.getType().isAir()) {
                     return true;
@@ -414,19 +416,6 @@ public class CookingPotBlockEntity {
             }
         }
         return false;
-    }
-
-    public int countFilledInputSlots() {
-        int count = 0;
-        synchronized (inventoryLock) {
-            for (int i : layout.inputSlots()) {
-                ItemStack item = inventory[i];
-                if (item != null && !item.getType().isAir()) {
-                    count++;
-                }
-            }
-        }
-        return count;
     }
 
     public boolean hasStoredContents() {
@@ -438,16 +427,6 @@ public class CookingPotBlockEntity {
             }
         }
         return doesMealHaveContainer();
-    }
-
-    public boolean consumeContainer() {
-        synchronized (inventoryLock) {
-            if (!consumeOneFromSlots(layout.containerSlots())) {
-                return false;
-            }
-        }
-        syncWorldlyContainer();
-        return true;
     }
 
     public void consumeIngredients(CookingPotRecipe recipe, World world, Location blockLoc) {
@@ -464,7 +443,7 @@ public class CookingPotBlockEntity {
 
         ItemStack pending = item.clone();
         for (int i : slots) {
-            if (isValidSlot(i)) continue;
+            if (isInvalidSlot(i)) continue;
             ItemStack existing = inventory[i];
             if (existing == null || existing.getType().isAir() || !isSimilarIgnoringStoredExperience(existing, pending)) {
                 continue;
@@ -485,7 +464,7 @@ public class CookingPotBlockEntity {
         }
 
         for (int i : slots) {
-            if (isValidSlot(i)) continue;
+            if (isInvalidSlot(i)) continue;
             ItemStack existing = inventory[i];
             if (existing != null && !existing.getType().isAir()) {
                 continue;
@@ -522,55 +501,57 @@ public class CookingPotBlockEntity {
     }
 
     public boolean finishCooking(World world, Location blockLoc) {
-        boolean result;
+        Settlement settlement;
         synchronized (inventoryLock) {
             synchronized (cookingLock) {
-                result = finishCookingLocked(world, blockLoc);
+                settlement = finishCookingLocked();
             }
         }
         // Same reason as canCook: dispatch after both monitors are released.
         firePendingCookStart();
-        return result;
+        if (settlement != null) {
+            craftingHandler.ejectRemainders(world, blockLoc, settlement.remainders());
+            fireCookFinished(world, blockLoc, settlement.recipe());
+        }
+        return settlement != null;
     }
 
-    private boolean finishCookingLocked(World world, Location blockLoc) {
+    private Settlement finishCookingLocked() {
         CookingPotRecipe recipe = currentRecipe.get();
         if (recipe == null) {
-            if (!canCookInternal()) return false;
+            if (!canCookInternal()) return null;
             recipe = currentRecipe.get();
-            if (recipe == null) return false;
         }
-
-        // A cached recipe may have become invalid after a hopper or another region's GUI changed the
-        // inputs. Validate and assign its debit together, under both locks, before inserting any output.
+        if (recipe == null || reservedOutputSlot >= 0) return null;
+        // Pro plans the exact debit (including fuzzy counts) against the live slots under both locks.
+        // Reject a catalog swap or a changed input before copying or inserting a result.
         CookingPotCraftingHandler.Consumption consumption = craftingHandler.prepareConsumption(recipe);
-        if (consumption == null) {
+        if (consumption == null || (plugin != null && (plugin.getCookingPotRecipes() == null
+                || plugin.getCookingPotRecipes().recipeGeneration() != canCookRecipeGeneration
+                || inventoryVersion != canCookVersion))) {
             currentRecipe.set(null);
-            canCookVersion = -1L;
-            canCookRecipeGeneration = -1L;
+            canCookVersion = -1;
             canCookResult = false;
-            return false;
+            return null;
         }
-        ItemStack resultItem = recipe.getResult();
-        if (resultItem == null) return false;
-
-        ItemStack outputItem = resultItem.clone();
+        ItemStack outputItem = recipe.getResult();
+        if (outputItem == null) return null;
 
         Throwable mutationFailure = null;
         try {
             if (!storeCookedResult(outputItem, recipe)) {
                 cookingProgress.set(getCookingDuration());
-                return false;
+                return null;
             }
-            craftingHandler.consumeIngredientsInternal(consumption, world, blockLoc);
+            List<ItemStack> remainders = craftingHandler.consumeIngredientsInternal(consumption);
             cookingProgress.set(0);
             currentRecipe.set(null);
+            return new Settlement(recipe, remainders);
         } catch (RuntimeException | Error failure) {
             mutationFailure = failure;
             throw failure;
         } finally {
-            // Publish the complete inventory commit once. Partially applied mutations also need a dirty
-            // notification if a remainder or serving operation throws before the cook can finish.
+            // Publish one complete commit, even when the serving or ingredient mutation failed.
             try {
                 syncWorldlyContainer();
             } catch (RuntimeException | Error syncFailure) {
@@ -578,8 +559,25 @@ public class CookingPotBlockEntity {
                 if (syncFailure != mutationFailure) mutationFailure.addSuppressed(syncFailure);
             }
         }
-        fireCookFinished(world, blockLoc, recipe);
-        return true;
+    }
+
+    private record Settlement(CookingPotRecipe recipe, List<ItemStack> remainders) {
+        Settlement {
+            remainders = copyStacks(remainders);
+        }
+
+        @Override
+        public List<ItemStack> remainders() {
+            return copyStacks(remainders);
+        }
+
+        private static List<ItemStack> copyStacks(List<ItemStack> stacks) {
+            List<ItemStack> copy = new ArrayList<>(stacks.size());
+            for (ItemStack stack : stacks) {
+                copy.add(stack == null ? null : stack.clone());
+            }
+            return List.copyOf(copy);
+        }
     }
 
     private void fireCookFinished(World world, Location blockLoc, CookingPotRecipe recipe) {
@@ -592,69 +590,57 @@ public class CookingPotBlockEntity {
                 null, "cooking", recipe.getResult(), blockLoc));
     }
 
-    // canCook is asked for every registered pot several times a second, but the answer only depends on the
-    // inventory and on the loaded recipe set. inventoryVersion moves on every inventory write and the
-    // recipe manager publishes a generation on every republish, so the pair is a complete key. Both
-    // callers hold inventoryLock, which is also what guards every write to these fields.
+    // Static results depend on the inventory and the published recipe generation.
+    // These fields are guarded by inventoryLock.
     private long canCookVersion = -1L;
     private long canCookRecipeGeneration = -1L;
     private boolean canCookResult;
 
     private boolean canCookInternal() {
-        long generation = plugin == null || plugin.getCookingPotRecipes() == null
-                ? -1L
-                : plugin.getCookingPotRecipes().recipeGeneration();
+        if (plugin == null || !FarmersDelightPlugin.isEnabled0()) return false;
+        var recipes = plugin.getCookingPotRecipes();
+        if (recipes == null) return false;
+        return canCookInternal(recipes.recipeGeneration(),
+                () -> recipes.matchRecipe(getIngredientSlotsInternal(), getContainerItemInternal(), recipeGroupId),
+                this::hasRoomForResult);
+    }
+
+    boolean canCookInternal(long generation, Supplier<CookingPotRecipe> matchRecipe,
+                            Predicate<CookingPotRecipe> roomForResult) {
         if (inventoryVersion == canCookVersion && generation == canCookRecipeGeneration) {
             return canCookResult;
         }
-        canCookResult = computeCanCook();
+        if (generation != canCookRecipeGeneration) {
+            currentRecipe.set(null);
+            pendingCookStart.set(null);
+        }
+        canCookResult = computeCanCook(matchRecipe, roomForResult);
         canCookVersion = inventoryVersion;
         canCookRecipeGeneration = generation;
         return canCookResult;
     }
 
-    private boolean computeCanCook() {
+    private boolean computeCanCook(Supplier<CookingPotRecipe> matchRecipe,
+                                   Predicate<CookingPotRecipe> roomForResult) {
         try {
-            if (plugin == null || !FarmersDelightPlugin.isEnabled0()) {
-                return false;
-            }
-
-            List<ItemStack> inputItems = getIngredientSlotsInternal();
-            ItemStack containerItem = getContainerItemInternal();
             CookingPotRecipe previousRecipe = currentRecipe.get();
-            if (previousRecipe != null
-                    && !previousRecipe.isFuzzy()
-                    && canCookRecipeGeneration == plugin.getCookingPotRecipes().recipeGeneration()
-                    && plugin.getCookingPotRecipes().canCraft(previousRecipe, inputItems)) {
-                if (!hasRoomForResult(previousRecipe)) {
-                    return false;
-                }
-                currentRecipe.set(previousRecipe);
-                return true;
-            }
-
-            CookingPotRecipe recipe = plugin.getCookingPotRecipes()
-                    .matchRecipe(inputItems, containerItem, recipeGroupId);
-
+            CookingPotRecipe recipe = matchRecipe.get();
             if (recipe == null) {
                 currentRecipe.set(null);
                 return false;
             }
-
-            if (!hasRoomForResult(recipe)) {
+            if (!roomForResult.test(recipe)) {
+                currentRecipe.set(null);
                 return false;
             }
 
             currentRecipe.set(recipe);
-            // Idle to cooking is the only transition worth announcing. Reaching here with a non-null
-            // previousRecipe means the previous recipe stopped being craftable and a different one
-            // matched in the same pass — a recipe swap, not a start — so nothing is parked. The pot
-            // must first fall idle (the recipe == null branch above) for the next match to count.
             if (previousRecipe == null) {
                 pendingCookStart.set(recipe);
             }
             return true;
         } catch (IllegalStateException e) {
+            currentRecipe.set(null);
             return false;
         }
     }
@@ -670,14 +656,14 @@ public class CookingPotBlockEntity {
         }
         // One container snapshot belongs to the entire pending batch, including custom multi-slot pots.
         // New meals must fit that batch before they can be served into the output slots.
-        if (hasAnyItem(layout.pendingOutputSlots())) {
+        if (hasAnyItem(layout.pendingOutputSlotsInternal())) {
             ItemStack pendingContainer = mealContainerStack.get();
             boolean pendingNeedsContainer = pendingContainer != null && !pendingContainer.getType().isAir();
             if (recipe.needsContainer() != pendingNeedsContainer
                     || (pendingNeedsContainer && !isSameContainer(requiredContainer, pendingContainer))) {
                 return false;
             }
-            for (int slot : layout.pendingOutputSlots()) {
+            for (int slot : layout.pendingOutputSlotsInternal()) {
                 ItemStack pending = inventory[slot];
                 if (pending != null && !pending.getType().isAir() && pending.getAmount() > 0
                         && !pending.isSimilar(result)) {
@@ -685,19 +671,19 @@ public class CookingPotBlockEntity {
                 }
             }
         }
-        return hasSpaceFor(layout.pendingOutputSlots(), result);
+        return hasSpaceFor(layout.pendingOutputSlotsInternal(), result);
     }
 
     private List<ItemStack> getIngredientSlotsInternal() {
-        List<ItemStack> slots = new ArrayList<>(layout.inputSlots().length);
-        for (int i : layout.inputSlots()) {
+        List<ItemStack> slots = new ArrayList<>(layout.inputSlotsInternal().length);
+        for (int i : layout.inputSlotsInternal()) {
             slots.add(copyOrNull(inventory[i]));
         }
         return slots;
     }
 
     private ItemStack getContainerItemInternal() {
-        return getFirstItem(layout.containerSlots());
+        return getFirstItem(layout.containerSlotsInternal());
     }
 
     public boolean doesMealHaveContainer() {
@@ -723,23 +709,20 @@ public class CookingPotBlockEntity {
         return isSameContainer(mealContainerStack.get(), containerItem);
     }
 
-    public ItemStack useContainerToTakeMeal() {
-        return takeMealPortion(1);
-    }
 
     public ItemStack useHeldContainerOnPendingMeal(Player player, ItemStack container) {
-        awardUsedRecipes(player);
-        TakenMeal meal = useHeldContainerOnPendingMeal(container);
+        // Hand serving bypasses the result slot and leaves recipe XP unclaimed.
+        HeldServing meal = useHeldContainerOnPendingMeal(container);
         return meal == null ? null : meal.item();
     }
 
-    public TakenMeal useHeldContainerOnPendingMeal(ItemStack container) {
+    HeldServing useHeldContainerOnPendingMeal(ItemStack container) {
         synchronized (inventoryLock) {
             if (!doesMealHaveContainer() || !isContainerValid(container)) {
                 return null;
             }
 
-            int pendingSlot = firstNonEmptySlot(layout.pendingOutputSlots());
+            int pendingSlot = firstNonEmptySlot(layout.pendingOutputSlotsInternal());
             if (pendingSlot < 0) {
                 return null;
             }
@@ -748,35 +731,94 @@ public class CookingPotBlockEntity {
                 return null;
             }
 
-            SplitItem result = splitItemFromSlot(pendingSlot, 1);
+            ItemStack requiredContainer = mealContainerStack.get().clone();
+            ItemStack result = splitItemFromSlot(pendingSlot, 1);
             if (meal.getAmount() <= 0) {
                 setSlot(pendingSlot, null);
-                if (!hasAnyItem(layout.pendingOutputSlots())) {
+                if (!hasAnyItem(layout.pendingOutputSlotsInternal())) {
                     mealContainerStack.set(null);
                 }
             }
 
             syncWorldlyContainer();
-            return TakenMeal.from(result);
+            return new HeldServing(pendingSlot, result, requiredContainer);
         }
     }
 
     public ItemStack takeMealPortionForDelivery(Player player, int requestedAmount) {
-        awardUsedRecipes(player);
         TakenMeal meal = takeMealPortionForDelivery(requestedAmount);
+        if (meal != null) awardUsedRecipes(player, meal.item());
         return meal == null ? null : meal.item();
     }
 
     public TakenMeal takeMealPortionForDelivery(int requestedAmount) {
-        return TakenMeal.from(takeMealPortionWithExperience(requestedAmount));
+        return TakenMeal.from(extractMealPortion(requestedAmount));
+    }
+
+    /** The controller may expose an item only when its last observed stack is still authoritative. */
+    boolean removeForAutomation(int slot, ItemStack baseline, ItemStack exposed, int amount) {
+        synchronized (inventoryLock) {
+            if (amount <= 0 || isInvalidSlot(slot) || reservedOutputSlot == slot || baseline == null) return false;
+            // CE exposes a mutable contents list. Its current entry can differ from the last refresh.
+            if (exposed == null || exposed.getAmount() != baseline.getAmount() || !exposed.isSimilar(baseline)) {
+                return false;
+            }
+            ItemStack current = inventory[slot];
+            if (current == null || current.getAmount() != baseline.getAmount()
+                    || amount > current.getAmount() || !current.isSimilar(baseline)) return false;
+            removePortion(slot, amount);
+            return true;
+        }
+    }
+
+    public ItemStack deliverOutput(int slot, int requestedAmount, Predicate<ItemStack> delivery) {
+        ItemStack portion;
+        synchronized (inventoryLock) {
+            if (reservedOutputSlot >= 0 || requestedAmount <= 0 || isInvalidSlot(slot)
+                    || !layout.isOutputSlot(slot) || inventory[slot] == null || inventory[slot].isEmpty()) {
+                return null;
+            }
+            portion = inventory[slot].clone();
+            portion.setAmount(Math.min(requestedAmount, portion.getAmount()));
+            reservedOutputSlot = slot;
+        }
+
+        // ItemSpawnEvent can re-enter the pot. Never hold its monitor across external delivery.
+        boolean delivered = false;
+        try {
+            delivered = delivery.test(portion.clone());
+        } finally {
+            synchronized (inventoryLock) {
+                reservedOutputSlot = -1;
+                if (delivered) {
+                    removePortion(slot, portion.getAmount());
+                }
+            }
+        }
+        if (!delivered) return null;
+        syncWorldlyContainer();
+        tryMovePendingToOutput();
+        return portion;
+    }
+
+    boolean hasOutputReservation() {
+        synchronized (inventoryLock) {
+            return reservedOutputSlot >= 0;
+        }
+    }
+
+    boolean isOutputReserved(int slot) {
+        synchronized (inventoryLock) {
+            return reservedOutputSlot >= 0 && reservedOutputSlot == slot;
+        }
     }
 
     public ItemStack takeOutputSlotPortionForDelivery(Player player, int outputSlot, int requestedAmount) {
         if (!layout.isOutputSlot(outputSlot)) {
             return null;
         }
-        awardUsedRecipes(player);
-        TakenMeal meal = takeOutputSlotPortionForDelivery(outputSlot, requestedAmount);
+        TakenMeal meal = TakenMeal.from(extractMealPortion(outputSlot, requestedAmount, true));
+        if (meal != null) awardUsedRecipes(player, meal.item());
         return meal == null ? null : meal.item();
     }
 
@@ -784,183 +826,247 @@ public class CookingPotBlockEntity {
         if (!layout.isOutputSlot(outputSlot)) {
             return null;
         }
-        return TakenMeal.from(takeMealPortionWithExperience(outputSlot, requestedAmount));
+        // A caller with a rollback path needs the vacated capacity until delivery is confirmed.
+        return TakenMeal.from(extractMealPortion(outputSlot, requestedAmount, false));
+    }
+
+    /** Restores a portion whose player delivery was refused, keeping the pot as its authoritative owner. */
+    public boolean restoreOutputAfterFailedDelivery(int preferredSlot, ItemStack meal) {
+        if (meal == null || meal.isEmpty()) {
+            return true;
+        }
+        synchronized (inventoryLock) {
+            if (reservedOutputSlot >= 0 || isInvalidSlot(preferredSlot) || !layout.isOutputSlot(preferredSlot)) {
+                return false;
+            }
+            ItemStack current = inventory[preferredSlot];
+            if (current == null || current.isEmpty()) {
+                setSlot(preferredSlot, meal.clone());
+                syncWorldlyContainer();
+                return true;
+            }
+            if (current.isSimilar(meal) && current.getAmount() + meal.getAmount() <= current.getMaxStackSize()) {
+                current.setAmount(current.getAmount() + meal.getAmount());
+                bumpInventoryVersion();
+                syncWorldlyContainer();
+                return true;
+            }
+            for (int slot : layout.outputSlotsInternal()) {
+                if (isInvalidSlot(slot) || slot == preferredSlot) {
+                    continue;
+                }
+                ItemStack other = inventory[slot];
+                if (other == null || other.isEmpty()) {
+                    setSlot(slot, meal.clone());
+                    syncWorldlyContainer();
+                    return true;
+                }
+                if (other.isSimilar(meal) && other.getAmount() + meal.getAmount() <= other.getMaxStackSize()) {
+                    other.setAmount(other.getAmount() + meal.getAmount());
+                    bumpInventoryVersion();
+                    syncWorldlyContainer();
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    boolean restoreHeldContainerMealAfterFailedDelivery(HeldServing serving) {
+        synchronized (inventoryLock) {
+            int slot = serving.slot();
+            if (isInvalidSlot(slot) || !layout.isPendingOutputSlot(slot)) {
+                return false;
+            }
+            ItemStack container = mealContainerStack.get();
+            if (container != null && !isSameContainer(serving.container(), container)) {
+                return false;
+            }
+            ItemStack meal = serving.item();
+            ItemStack current = inventory[slot];
+            if (current == null || current.isEmpty()) {
+                setSlot(slot, meal.clone());
+            } else if (current.isSimilar(meal) && current.getAmount() + meal.getAmount() <= current.getMaxStackSize()) {
+                current.setAmount(current.getAmount() + meal.getAmount());
+                bumpInventoryVersion();
+            } else {
+                return false;
+            }
+            mealContainerStack.set(serving.container().clone());
+            syncWorldlyContainer();
+            return true;
+        }
+    }
+
+    record HeldServing(int slot, ItemStack item, ItemStack container) {
     }
 
     public ItemStack takeMealPortion(int requestedAmount) {
-        SplitItem meal = takeMealPortionWithExperience(requestedAmount);
-        return meal == null ? null : meal.item();
+        return extractMealPortion(requestedAmount);
     }
 
-    private SplitItem takeMealPortionWithExperience(int requestedAmount) {
-        int outputSlot;
+    private ItemStack extractMealPortion(int requestedAmount) {
         synchronized (inventoryLock) {
-            outputSlot = firstNonEmptySlot(layout.outputSlots());
-            if (outputSlot < 0) return null;
+            return extractMealPortion(firstNonEmptySlot(layout.outputSlotsInternal()), requestedAmount, true);
         }
-        return takeMealPortionWithExperience(outputSlot, requestedAmount);
     }
 
-    private SplitItem takeMealPortionWithExperience(int outputSlot, int requestedAmount) {
+    private ItemStack extractMealPortion(int outputSlot, int requestedAmount, boolean refill) {
         synchronized (inventoryLock) {
-            if (isValidSlot(outputSlot) || !layout.isOutputSlot(outputSlot)) {
-                return null;
-            }
+            if (requestedAmount <= 0 || isInvalidSlot(outputSlot) || !layout.isOutputSlot(outputSlot)
+                    || reservedOutputSlot == outputSlot) return null;
             ItemStack meal = inventory[outputSlot];
             if (meal == null || meal.getAmount() <= 0) return null;
 
-            int amount = Math.max(1, Math.min(requestedAmount, meal.getAmount()));
-            SplitItem result = splitItemFromSlot(outputSlot, amount);
-
-            if (meal.getAmount() <= 0) {
-                setSlot(outputSlot, null);
-            }
-
-            tryMovePendingToOutput();
+            int amount = Math.min(requestedAmount, meal.getAmount());
+            ItemStack result = meal.clone();
+            result.setAmount(amount);
+            removePortion(outputSlot, amount);
+            if (refill) tryMovePendingToOutput();
             syncWorldlyContainer();
             return result;
         }
     }
 
-    public ItemStack takeMeal() {
-        synchronized (inventoryLock) {
-            int outputSlot = firstNonEmptySlot(layout.outputSlots());
-            if (outputSlot < 0) {
-                return null;
-            }
-            ItemStack meal = inventory[outputSlot];
-            if (meal != null && !meal.getType().isAir()) {
-                setSlot(outputSlot, null);
-                tryMovePendingToOutput();
-                syncWorldlyContainer();
-                return meal;
-            }
+    private void removePortion(int slot, int amount) {
+        ItemStack meal = inventory[slot];
+        if (meal.getAmount() == amount) {
+            setSlot(slot, null);
+        } else {
+            meal.setAmount(meal.getAmount() - amount);
+            bumpInventoryVersion();
         }
-        return null;
     }
 
     public ItemStack takeMealWithExperience(Player player) {
-        awardUsedRecipes(player);
-        SplitItem meal;
+        ItemStack meal;
         synchronized (inventoryLock) {
-            int outputSlot = firstNonEmptySlot(layout.outputSlots());
-            if (outputSlot < 0) {
+            int outputSlot = firstNonEmptySlot(layout.outputSlotsInternal());
+            if (outputSlot < 0 || outputSlot == reservedOutputSlot) {
                 return null;
             }
             ItemStack item = inventory[outputSlot];
             if (item == null || item.getType().isAir()) {
                 return null;
             }
-            meal = new SplitItem(item, 0.0D);
+            meal = item;
             setSlot(outputSlot, null);
             tryMovePendingToOutput();
         }
         syncWorldlyContainer();
-        return meal.item();
+        awardUsedRecipes(player, meal);
+        return meal;
     }
 
-    public void awardUsedRecipes(Player player) {
-        if (usedRecipeTracker.isEmpty()) return;
-        World currentWorld = this.world;
-        if (currentWorld == null) return;
+    public void awardUsedRecipes(Player player, ItemStack result) {
+        if (player == null || plugin == null || result == null || result.getType().isAir()) return;
+        double experience = collectUsedRecipeExperience();
+        World currentWorld = world;
+        Location location = currentWorld == null ? null
+                : new Location(currentWorld, posKey.x() + 0.5, posKey.y() + 1.0, posKey.z() + 0.5);
+        com.huidu.farmersdelight.api.FarmersDelightApi.get().awardCraftingExperience(player, location, result, experience, "cooking_pot");
+    }
 
-        for (String recipeId : List.copyOf(usedRecipeTracker.keySet())) {
-            Integer craftedAmount = usedRecipeTracker.remove(recipeId);
-            if (craftedAmount == null) continue;
-            if (plugin == null) continue;
-            var recipes = plugin.getCookingPotRecipes();
-            if (recipes == null) continue;
-            CookingPotRecipe recipe = recipes.getRecipe(recipeId);
-            if (recipe == null) continue;
-            float exp = recipe.getExperience();
-            splitAndSpawnExperience(currentWorld, craftedAmount, exp);
+    public void dropUsedRecipeExperience(Location location) {
+        if (plugin == null) return;
+        double amount = collectUsedRecipeExperience();
+        if (amount > 0 && plugin.shouldDropCookingPotVanillaExperience() && location != null) {
+            plugin.scheduler().runAt(location, () -> {
+                double rounded = Math.floor(amount + java.util.concurrent.ThreadLocalRandom.current().nextDouble());
+                if (rounded > 0) location.getWorld().spawn(location, org.bukkit.entity.ExperienceOrb.class,
+                        orb -> orb.setExperience((int) rounded));
+            });
         }
     }
 
-    private void splitAndSpawnExperience(World world, int craftedAmount, float experience) {
-        double totalExp = (double) craftedAmount * (double) experience;
-        int expValue = (int) Math.floor(totalExp);
-        double fraction = totalExp - expValue;
-        if (fraction > 0.0D && ThreadLocalRandom.current().nextDouble() < fraction) {
-            expValue += 1;
-        }
-        if (expValue > 0) {
-            int amount = expValue;
-            Location loc = new Location(world, posKey.x() + 0.5, posKey.y() + 1.0, posKey.z() + 0.5);
-            // Reward collection runs on the taking player's region, which need not own the pot's chunk;
-            // spawning there would trip Folia's tick-thread check and abort the whole take.
-            if (plugin != null) {
-                plugin.scheduler().runAt(loc, () -> world.spawn(loc, ExperienceOrb.class, orb -> orb.setExperience(amount)));
-            }
-        }
+    private double collectUsedRecipeExperience() {
+        var recipes = plugin.getCookingPotRecipes();
+        if (recipes == null) return 0.0D;
+        return collectUsedRecipeExperience(id -> {
+            CookingPotRecipe recipe = recipes.getRecipe(recipeGroupId, id);
+            return recipe == null ? 0.0D : recipe.getExperience();
+        });
     }
 
-    public List<ItemStack> returnContainerItems() {
-        List<ItemStack> returnedItems = new ArrayList<>();
-
+    double collectUsedRecipeExperience(ToDoubleFunction<String> recipeExperience) {
+        double total = 0.0D;
         synchronized (inventoryLock) {
-            for (int i : layout.inputSlots()) {
-                ItemStack item = inventory[i];
-                if (item != null && !item.getType().isAir()) {
-                    returnedItems.add(item.clone());
-                    setSlot(i, null);
-                }
+            for (Map.Entry<String, Integer> entry : usedRecipeTracker.entrySet()) {
+                int craftedAmount = entry.getValue();
+                if (craftedAmount <= 0) continue;
+                double experience = recipeExperience.applyAsDouble(entry.getKey());
+                double earned = craftedAmount * experience;
+                if (Double.isFinite(earned) && earned > 0.0D && Double.isFinite(total + earned)) total += earned;
+            }
+            usedRecipeTracker.clear();
+        }
+        syncWorldlyContainer();
+        return total;
+    }
+
+    CompoundTag saveUsedRecipes() {
+        CompoundTag recipes = new CompoundTag();
+        synchronized (inventoryLock) {
+            usedRecipeTracker.forEach(recipes::putInt);
+        }
+        return recipes;
+    }
+
+    void loadUsedRecipes(CompoundTag recipes) {
+        synchronized (inventoryLock) {
+            usedRecipeTracker.clear();
+            if (recipes == null) return;
+            for (String id : recipes.keySet()) {
+                int count = recipes.getInt(id, 0);
+                if (count > 0) usedRecipeTracker.put(id, count);
             }
         }
-
-        if (!returnedItems.isEmpty()) {
-            syncWorldlyContainer();
-        }
-        return returnedItems;
     }
 
     public void tryMovePendingToOutput() {
-        boolean changed;
-        synchronized (inventoryLock) {
-            changed = movePendingToOutputLocked();
-        }
-        if (changed) syncWorldlyContainer();
+        tryMovePendingToOutput(false);
     }
 
-    // The caller holds inventoryLock. A finished cook serves its pending batch here without publishing
-    // an intermediate output snapshot; its final notification includes the ingredient and container debit.
-    private boolean movePendingToOutputLocked() {
+    private void tryMovePendingToOutput(boolean deferSync) {
         boolean changed = false;
-        if (!hasAnyItem(layout.pendingOutputSlots())) {
-            ItemStack previousContainer = mealContainerStack.getAndSet(null);
-            if (previousContainer != null && !previousContainer.getType().isAir()) {
-                changed = true;
-            }
-        } else {
-            for (int pendingSlot : layout.pendingOutputSlots()) {
-                ItemStack pending = inventory[pendingSlot];
-                if (pending == null || pending.getType().isAir()) {
-                    continue;
-                }
-                int movableAmount = getMovablePendingAmount(pending);
-                if (movableAmount <= 0) {
-                    continue;
-                }
-
-                SplitItem moving = splitItemFromSlot(pendingSlot, movableAmount);
-                addItemToSlots(layout.outputSlots(), moving.item());
-
-                ItemStack requiredContainer = mealContainerStack.get();
-                if (requiredContainer != null && !requiredContainer.getType().isAir()) {
-                    consumeContainerAmount(requiredContainer, movableAmount);
-                }
-
-                if (pending.getAmount() <= 0) {
-                    setSlot(pendingSlot, null);
-                }
-                changed = true;
-            }
-            if (!hasAnyItem(layout.pendingOutputSlots())) {
+        synchronized (inventoryLock) {
+            if (reservedOutputSlot >= 0) return;
+            if (!hasAnyItem(layout.pendingOutputSlotsInternal())) {
                 ItemStack previousContainer = mealContainerStack.getAndSet(null);
-                changed |= previousContainer != null && !previousContainer.getType().isAir();
+                if (previousContainer != null && !previousContainer.getType().isAir()) {
+                    changed = true;
+                }
+            } else {
+                for (int pendingSlot : layout.pendingOutputSlotsInternal()) {
+                    ItemStack pending = inventory[pendingSlot];
+                    if (pending == null || pending.getType().isAir()) {
+                        continue;
+                    }
+                    int movableAmount = getMovablePendingAmount(pending);
+                    if (movableAmount <= 0) {
+                        continue;
+                    }
+
+                    ItemStack moving = splitItemFromSlot(pendingSlot, movableAmount);
+                    addItemToSlots(layout.outputSlotsInternal(), moving);
+
+                    ItemStack requiredContainer = mealContainerStack.get();
+                    if (requiredContainer != null && !requiredContainer.getType().isAir()) {
+                        consumeContainerAmount(requiredContainer, movableAmount);
+                    }
+
+                    if (pending.getAmount() <= 0) {
+                        setSlot(pendingSlot, null);
+                    }
+                    changed = true;
+                }
+                if (!hasAnyItem(layout.pendingOutputSlotsInternal())) {
+                    ItemStack previousContainer = mealContainerStack.getAndSet(null);
+                    changed |= previousContainer != null && !previousContainer.getType().isAir();
+                }
             }
         }
-        return changed;
+        if (!deferSync && changed) syncWorldlyContainer();
     }
 
     private boolean storeCookedResult(ItemStack result, CookingPotRecipe recipe) {
@@ -968,20 +1074,20 @@ public class CookingPotBlockEntity {
             if (!hasRoomForResult(recipe)) {
                 return false;
             }
-            if (!hasAnyItem(layout.pendingOutputSlots())) {
+            if (!hasAnyItem(layout.pendingOutputSlotsInternal())) {
                 mealContainerStack.set(recipe.needsContainer() ? copyOrNull(recipe.getContainer()) : null);
             }
-            addItemToSlots(layout.pendingOutputSlots(), result);
+            addItemToSlots(layout.pendingOutputSlotsInternal(), result);
             usedRecipeTracker.merge(recipe.getId(), 1, Integer::sum);
             // All serving uses the same capacity check and per-portion container debit.
-            movePendingToOutputLocked();
+            tryMovePendingToOutput(true);
             return true;
         }
     }
 
     private int getMovablePendingAmount(ItemStack pending) {
         ItemStack requiredContainer = mealContainerStack.get();
-        int outputSpace = getAvailableSpace(layout.outputSlots(), pending);
+        int outputSpace = getAvailableSpace(layout.outputSlotsInternal(), pending);
         if (outputSpace <= 0) return 0;
 
         if (requiredContainer == null || requiredContainer.getType().isAir()) {
@@ -1010,7 +1116,7 @@ public class CookingPotBlockEntity {
             return Integer.MAX_VALUE;
         }
         int amount = 0;
-        for (int slot : layout.containerSlots()) {
+        for (int slot : layout.containerSlotsInternal()) {
             ItemStack container = inventory[slot];
             if (isSameContainer(requiredContainer, container)) {
                 amount += container.getAmount();
@@ -1022,7 +1128,7 @@ public class CookingPotBlockEntity {
     private void consumeContainerAmount(ItemStack requiredContainer, int amount) {
         if (amount <= 0) return;
         int remainingAmount = amount;
-        for (int slot : layout.containerSlots()) {
+        for (int slot : layout.containerSlotsInternal()) {
             if (remainingAmount <= 0) {
                 return;
             }
@@ -1073,7 +1179,7 @@ public class CookingPotBlockEntity {
     }
 
     private int getAvailableSpace(int slot, ItemStack item) {
-        if (isValidSlot(slot) || item == null || item.getType().isAir()) {
+        if (isInvalidSlot(slot) || item == null || item.getType().isAir()) {
             return 0;
         }
         ItemStack existing = inventory[slot];
@@ -1087,7 +1193,7 @@ public class CookingPotBlockEntity {
     }
 
     private void addItemToSlot(int slot, ItemStack item) {
-        if (isValidSlot(slot)) {
+        if (isInvalidSlot(slot)) {
             return;
         }
         if (item == null || item.getType().isAir()) {
@@ -1148,8 +1254,8 @@ public class CookingPotBlockEntity {
         }
     }
 
-    private SplitItem splitItemFromSlot(int slot, int amount) {
-        if (isValidSlot(slot)) {
+    private ItemStack splitItemFromSlot(int slot, int amount) {
+        if (isInvalidSlot(slot)) {
             return null;
         }
         ItemStack source = inventory[slot];
@@ -1163,7 +1269,7 @@ public class CookingPotBlockEntity {
         source.setAmount(remainingAmount);
         bumpInventoryVersion();
 
-        return new SplitItem(split, 0.0D);
+        return split;
     }
 
     private boolean isSimilarIgnoringStoredExperience(ItemStack first, ItemStack second) {
@@ -1196,44 +1302,76 @@ public class CookingPotBlockEntity {
         return trimmed.isEmpty() ? null : trimmed;
     }
 
-    /**
-     * Adopts the recipe the pot tick is about to advance, restarting the progress bar when the accumulated
-     * progress belongs to a different dish. The tick is the only writer of cookingProgress, and the remembered
-     * id is replaced only here — never on the passes where no recipe matches — so the bar still restarts when an
-     * ingredient swap leaves the pot without a valid recipe for a tick in between. Deliberate deviation from the
-     * mod, which keeps its cookTime across a swap and only re-totals it, letting a nearly finished long dish
-     * finish a short one instantly.
-     */
     public void beginCookingRecipe(String recipeId) {
-        if (isDifferentDish(progressRecipeId.getAndSet(recipeId), recipeId)) {
-            cookingProgress.set(0);
+        synchronized (inventoryLock) {
+            if (isDifferentDish(progressRecipeId.getAndSet(recipeId), recipeId)) {
+                cookingProgress.set(0);
+            }
         }
     }
 
-    /** True when progress accumulated for {@code cookedRecipeId} must restart because {@code matchedRecipeId} differs. */
+    /** One tick publishes the dish, duration and progress together to saves. */
+    public boolean advanceCooking(CookingPotRecipe recipe, int elapsedTicks) {
+        boolean durationChanged = false;
+        boolean complete;
+        synchronized (inventoryLock) {
+            if (recipe != null) {
+                if (currentRecipe.get() != recipe) return false;
+                beginCookingRecipe(recipe.getId());
+                durationChanged = cookingDuration.getAndSet(recipe.getCookTime()) != recipe.getCookTime();
+            }
+            int progress = advanceOrDecayProgress(cookingProgress.get(), cookingDuration.get(),
+                    elapsedTicks, recipe != null);
+            cookingProgress.set(progress);
+            complete = recipe != null && progress >= cookingDuration.get();
+        }
+        if (durationChanged) syncWorldlyContainer();
+        return complete;
+    }
+
+    record Progress(String recipe, String group, int ticks, int duration) {}
+
+    Progress progressSnapshot() {
+        synchronized (inventoryLock) {
+            return new Progress(progressRecipeId.get(), recipeGroupId, cookingProgress.get(), cookingDuration.get());
+        }
+    }
+
+    void restoreProgress(Progress saved) {
+        synchronized (inventoryLock) {
+            boolean sameGroup = Objects.equals(recipeGroupId, saved.group());
+            progressRecipeId.set(sameGroup ? saved.recipe() : null);
+            cookingProgress.set(sameGroup && saved.recipe() != null ? Math.max(0, saved.ticks()) : 0);
+            cookingDuration.set(saved.duration());
+            currentRecipe.set(null);
+            pendingCookStart.set(null);
+            canCookVersion = -1;
+        }
+    }
+
+    /** True when progress accumulated for cookedRecipeId must restart because matchedRecipeId differs. */
     static boolean isDifferentDish(String cookedRecipeId, String matchedRecipeId) {
         return cookedRecipeId != null && !cookedRecipeId.equals(matchedRecipeId);
     }
 
     /**
-     * The progress after {@code elapsedTicks} of pot time: a cooking pot advances by those ticks (capped at the
-     * duration), an idle one regresses by two per tick — the mod's {@code cookTime} behaviour — so an unheated
-     * pot, or one whose ingredients no longer match, visibly winds back instead of freezing where it stopped.
+     * Advances cooking progress by elapsed ticks, capped at the duration.
+     * Idle progress regresses by two per tick, including when heat or matching ingredients are absent.
      */
     public static int advanceOrDecayProgress(int progress, int duration, int elapsedTicks, boolean cooking) {
         if (elapsedTicks <= 0) {
             return progress;
         }
         if (cooking) {
-            return Math.min(Math.max(duration, 0), progress + elapsedTicks);
+            return (int) Math.min(Math.max(duration, 0), (long) progress + elapsedTicks);
         }
-        return Math.max(0, progress - elapsedTicks * 2);
+        return (int) Math.max(0L, progress - elapsedTicks * 2L);
     }
 
     public int getProgressPercent() {
         int duration = cookingDuration.get();
         if (duration <= 0) return 0;
-        return Math.min(100, cookingProgress.get() * 100 / duration);
+        return (int) Math.min(100, cookingProgress.get() * 100L / duration);
     }
 
     public int getCookingProgress() {
@@ -1245,7 +1383,9 @@ public class CookingPotBlockEntity {
         // would cause every cooking pot to re-serialize its chunk every tick
         // (defeating "save only changed chunks"). The live value is still persisted by saveData()
         // on chunk save/unload, while meaningful state changes (ingredients/output) are what mark it dirty.
-        cookingProgress.set(progress);
+        synchronized (inventoryLock) {
+            cookingProgress.set(progress);
+        }
     }
 
     public int getCookingDuration() {
@@ -1253,7 +1393,10 @@ public class CookingPotBlockEntity {
     }
 
     public void setCookingDuration(int duration) {
-        int previous = this.cookingDuration.getAndSet(duration);
+        int previous;
+        synchronized (inventoryLock) {
+            previous = this.cookingDuration.getAndSet(duration);
+        }
         if (previous != duration) {
             syncWorldlyContainer();
         }
@@ -1278,7 +1421,7 @@ public class CookingPotBlockEntity {
     public String debugInputSummary() {
         synchronized (inventoryLock) {
             List<String> parts = new ArrayList<>();
-            for (int slot : layout.inputSlots()) {
+            for (int slot : layout.inputSlotsInternal()) {
                 ItemStack item = inventory[slot];
                 if (item != null && !item.getType().isAir()) {
                     parts.add(slot + "=" + ItemUtils.resolveItemId(item) + "x" + item.getAmount());
@@ -1292,15 +1435,12 @@ public class CookingPotBlockEntity {
         }
     }
 
-    private record SplitItem(ItemStack item, double experience) {
-    }
-
     public record TakenMeal(ItemStack item, double experience) {
-        private static TakenMeal from(SplitItem splitItem) {
+        private static TakenMeal from(ItemStack splitItem) {
             if (splitItem == null) {
                 return null;
             }
-            return new TakenMeal(splitItem.item(), splitItem.experience());
+            return new TakenMeal(splitItem, 0.0D);
         }
 
         public TakenMeal {

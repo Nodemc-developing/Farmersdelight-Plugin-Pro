@@ -500,4 +500,14 @@ public final class CommonTagResolver {
         }
         return normalized.toLowerCase(Locale.ROOT);
     }
+    static boolean matchesItemTag(Key tag, Set<Key> excludedTags, Set<String> declaredTags,
+                                  java.util.function.Predicate<Key> vanillaMembership) {
+        return inTag(tag, declaredTags, vanillaMembership)
+                && excludedTags.stream().noneMatch(key -> inTag(key, declaredTags, vanillaMembership));
+    }
+
+    private static boolean inTag(Key key, Set<String> declaredTags, java.util.function.Predicate<Key> vanillaMembership) {
+        return declaredTags.contains(key.toString()) || vanillaMembership.test(key);
+    }
+
 }
