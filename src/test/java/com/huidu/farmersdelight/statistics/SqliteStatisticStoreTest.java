@@ -4,6 +4,7 @@ import com.huidu.farmersdelight.api.util.ShutdownBudget;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
+import java.sql.DriverManager;
 import java.util.Map;
 import java.util.UUID;
 import java.util.logging.Logger;
@@ -11,6 +12,40 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class SqliteStatisticStoreTest {
     @TempDir Path folder;
+
+    @Test void missingDriverDisablesOnlyStatisticsAndWarnsOnceAcrossReloads() {
+        var warnings = new java.util.ArrayList<String>();
+        Logger log = Logger.getAnonymousLogger();
+        log.setUseParentHandlers(false);
+        log.setFilter(record -> warnings.add(record.getMessage()));
+        Path file = folder.resolve("missing.sqlite");
+        var service = new StatisticsService(file, false, 1, log, ClassLoader.getPlatformClassLoader());
+        assertTrue(warnings.isEmpty());
+        service.configure(true, 1);
+        service.online(UUID.randomUUID(), "Player");
+        service.committed(null, "eat", "apple", 1);
+        service.configure(true, 2);
+        assertFalse(service.enabled());
+        service.shutdown(ShutdownBudget.ofMillis(5000L, log));
+        assertEquals(1, warnings.size());
+        assertTrue(warnings.getFirst().contains("org.sqlite.JDBC"));
+        assertFalse(java.nio.file.Files.exists(file));
+    }
+
+    public static final class UnregisteredDriver extends org.sqlite.JDBC {
+        @Override public java.sql.Connection connect(String url, java.util.Properties info)
+                throws java.sql.SQLException {
+            return super.connect(url.replace("jdbc:isolated:", "jdbc:sqlite:"), info);
+        }
+    }
+
+    @Test void visibleUnregisteredDriverCanOpenDatabaseDirectly() throws Exception {
+        String url = "jdbc:isolated::memory:";
+        assertThrows(java.sql.SQLException.class, () -> DriverManager.getDriver(url));
+        try (var connection = SqliteStatisticStore.open(url, UnregisteredDriver.class)) {
+            assertTrue(connection.isValid(1));
+        }
+    }
 
     @Test void uncertainCommitRetryDoesNotDoubleCountAndRestartKeepsTotals() throws Exception {
         UUID player = UUID.randomUUID(), batch = UUID.randomUUID();

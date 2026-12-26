@@ -53,6 +53,7 @@ public final class StatisticsService {
     private final ScheduledExecutorService writer;
     private final SqliteStatisticStore store;
     private final Logger logger;
+    private boolean driverUnavailable;
     private volatile boolean enabled;
     private volatile boolean accepting = true;
     private volatile Batch retry;
@@ -61,9 +62,12 @@ public final class StatisticsService {
     private long flushInterval;
 
     public StatisticsService(Path file, boolean enabled, long flushSeconds, Logger logger) {
-        this.enabled = enabled;
+        this(file, enabled, flushSeconds, logger, StatisticsService.class.getClassLoader());
+    }
+
+    StatisticsService(Path file, boolean enabled, long flushSeconds, Logger logger, ClassLoader driverLoader) {
         this.logger = logger;
-        this.store = new SqliteStatisticStore(file);
+        this.store = new SqliteStatisticStore(file, driverLoader);
         this.writer = Executors.newSingleThreadScheduledExecutor(task -> {
             Thread thread = new Thread(task, "Farmersdelight-statistics");
             thread.setDaemon(true);
@@ -75,7 +79,17 @@ public final class StatisticsService {
     public boolean enabled() { return enabled; }
 
     public synchronized void configure(boolean enabled, long flushSeconds) {
-        if (!accepting) return;
+        if (!accepting || driverUnavailable) return;
+        if (enabled && !this.enabled) {
+            try {
+                store.driverClass();
+            } catch (ClassNotFoundException | LinkageError | ClassCastException missing) {
+                driverUnavailable = true;
+                logger.log(Level.WARNING, "Statistics disabled until restart. Server SQLite JDBC driver "
+                        + "(org.sqlite.JDBC) is unavailable.", missing);
+                return;
+            }
+        }
         long interval = Math.max(1L, flushSeconds);
         if (flushTask != null && this.enabled == enabled && flushInterval == interval) return;
         this.enabled = enabled;

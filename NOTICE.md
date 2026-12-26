@@ -55,8 +55,8 @@ MIT 与 AGPL-3.0 兼容，第三方内容的 MIT 声明随 jar 分发，完整�
 [Nodemc-developing/Farmersdelight-Plugin-Pro](https://github.com/Nodemc-developing/Farmersdelight-Plugin-Pro)。
 发布构建附带对应版本源码归档，当前仓库标签为 `v1.2.9`；JAR 内保留 AGPL 全文和版本说明。对应源码以该标签及随附源码归档为准。
 
-SQLite JDBC 3.53.4.0 随主 JAR 提供，其 Apache-2.0、原驱动及原生依赖声明保留于
-`META-INF/maven/org.xerial/sqlite-jdbc/`。其他打包依赖见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+统计功能使用服务端提供的 SQLite JDBC 驱动。主 JAR 不含驱动及其原生库。
+其他打包依赖见 [THIRD_PARTY.md](THIRD_PARTY.md)。
 
 村民功能整合使用 [VillagersDelight](https://github.com/IOVEYOUMC0/VillagersDelight/tree/26148f212bf893af232320b0deacbbfb5a2e3fb4)
 的公开功能规格与食物留存规则，在本插件的所属线程调度、CE 作物接口和菜单机制内实现。

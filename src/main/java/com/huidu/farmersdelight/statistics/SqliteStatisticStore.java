@@ -14,35 +14,54 @@ import java.util.UUID;
 /** Accessed by one worker; all batch changes and their receipt commit together. */
 public final class SqliteStatisticStore implements AutoCloseable {
     private final Path file;
+    private final ClassLoader driverLoader;
     private Connection connection;
 
-    public SqliteStatisticStore(Path file) { this.file = file; }
+    public SqliteStatisticStore(Path file) {
+        this(file, SqliteStatisticStore.class.getClassLoader());
+    }
+
+    SqliteStatisticStore(Path file, ClassLoader driverLoader) {
+        this.file = file;
+        this.driverLoader = driverLoader;
+    }
+
+    Class<? extends Driver> driverClass() throws ClassNotFoundException {
+        return Class.forName("org.sqlite.JDBC", true, driverLoader).asSubclass(Driver.class);
+    }
+
+    static Connection open(String url, Class<? extends Driver> type) throws Exception {
+        Driver driver;
+        try {
+            driver = DriverManager.getDriver(url);
+        } catch (SQLException unavailable) {
+            // A visible driver need not be registered with the caller's DriverManager.
+            try {
+                driver = type.getDeclaredConstructor().newInstance();
+            } catch (ReflectiveOperationException failure) {
+                failure.addSuppressed(unavailable);
+                throw failure;
+            }
+        }
+        Connection result = driver.connect(url, new Properties());
+        if (result == null) throw new SQLException("SQLite driver rejected the database URL");
+        return result;
+    }
 
     private Connection connection() throws Exception {
         if (connection != null && !connection.isClosed()) return connection;
         Files.createDirectories(file.toAbsolutePath().getParent());
-        Class<?> driverClass;
-        try {
-            driverClass = Class.forName("org.sqlite.JDBC");
-        } catch (ClassNotFoundException missing) {
-            throw new IllegalStateException("SQLite JDBC driver (org.sqlite.JDBC) is not provided by the server runtime", missing);
-        }
-        String url = "jdbc:sqlite:" + file.toAbsolutePath();
-        try {
-            connection = DriverManager.getConnection(url);
-        } catch (SQLException driverLookupFailed) {
-            // Isolated plugin classloaders can see the server's org.sqlite.JDBC while DriverManager rejects it.
-            Driver driver = (Driver) driverClass.getDeclaredConstructor().newInstance();
-            Connection direct = driver.connect(url, new Properties());
-            if (direct == null) throw driverLookupFailed;
-            connection = direct;
-        }
-        try (var sql = connection.createStatement()) {
+        Connection opened = open("jdbc:sqlite:" + file.toAbsolutePath(), driverClass());
+        try (var sql = opened.createStatement()) {
             sql.execute("PRAGMA journal_mode=WAL");
             sql.execute("PRAGMA busy_timeout=1000");
             sql.execute("CREATE TABLE IF NOT EXISTS totals (player TEXT NOT NULL, activity TEXT NOT NULL, item TEXT NOT NULL, amount INTEGER NOT NULL, PRIMARY KEY(player,activity,item))");
             sql.execute("CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, committed_at INTEGER NOT NULL)");
+        } catch (SQLException failure) {
+            try { opened.close(); } catch (SQLException close) { failure.addSuppressed(close); }
+            throw failure;
         }
+        connection = opened;
         return connection;
     }
 

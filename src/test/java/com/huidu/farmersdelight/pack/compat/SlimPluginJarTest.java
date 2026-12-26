@@ -42,6 +42,13 @@ class SlimPluginJarTest {
         assertNotNull(hashes);
         assertTrue(hashes.size() >= 900, "Expected precomputed hashes for bundled content, got " + hashes.size());
 
+        try (var files = Files.walk(Path.of("src/main/resources/craftengine"))) {
+            assertEquals(files.filter(Files::isRegularFile).count(), hashes.size());
+        }
+        try (var api = new ZipFile(System.getProperty("fd.apiJar"))) {
+            assertFalse(api.stream().anyMatch(e -> e.getName().startsWith("content/")
+                    || e.getName().startsWith("craftengine/") || e.getName().startsWith("org/sqlite/")));
+        }
         try (var pack = new ZipFile(contentPack.toFile())) {
             for (var entry : hashes.entrySet()) {
                 assertTrue(entry.getKey().startsWith("craftengine/"));
@@ -53,6 +60,27 @@ class SlimPluginJarTest {
                 }
             }
         }
+    }
+
+    @Test void historyOnlyEntriesAreCheckedAndInvalidPathsCannotAdoptFiles() throws Exception {
+        var manifest = new BundledContentManifest(directory.resolve("owners.json"));
+        Path root = Files.createDirectory(directory.resolve("resources"));
+        Path legacy = Files.writeString(root.resolve("legacy.yml"), "old");
+        Path outside = Files.writeString(directory.resolve("outside.yml"), "old");
+        Path custom = Files.writeString(root.resolve("custom.yml"), "old");
+        String hash = BundledContentManifest.digest(Files.readAllBytes(legacy));
+        var history = new java.util.HashMap<String, List<String>>();
+        history.put("craftengine/legacy.yml", List.of(hash));
+        history.put("craftengine/custom.yml", null);
+        history.put("craftengine/../outside.yml", List.of(hash));
+        history.put("craftengine/sub/../custom.yml", List.of(hash));
+        history.put("craftengine/bad\0name", List.of(hash));
+        history.put(null, List.of(hash));
+        manifest.adoptFromManifest(root, null, history);
+        manifest.adoptFromManifest(root, Map.of("craftengine/..\\outside.yml", hash), null);
+        assertTrue(manifest.isBundled(legacy));
+        assertFalse(manifest.isBundled(custom));
+        assertFalse(manifest.isBundled(outside));
     }
 
     @Test void adoptFromManifestAdoptsMatchingAndHistoricalFilesButPreservesOperatorEdits() throws Exception {

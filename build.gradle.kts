@@ -1,4 +1,4 @@
-import java.nio.file.Files
+import groovy.json.JsonOutput
 import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.TreeMap
@@ -224,34 +224,19 @@ val generateBundledContentHashes = tasks.register("generateBundledContentHashes"
     doLast {
         val root = sourceDir.asFile.toPath()
         val hashes = TreeMap<String, String>()
-        if (Files.isDirectory(root)) {
-            Files.walk(root).use { stream ->
-                stream.filter { Files.isRegularFile(it) }.forEach { path ->
-                    val rel = "craftengine/" + root.relativize(path).toString().replace('\\', '/')
-                    val digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path))
-                    hashes[rel] = HexFormat.of().formatHex(digest)
-                }
-            }
+        val sha256 = MessageDigest.getInstance("SHA-256")
+        val hex = HexFormat.of()
+        sourceDir.asFileTree.files.forEach { file ->
+            val relative = root.relativize(file.toPath()).joinToString("/")
+            hashes["craftengine/$relative"] = hex.formatHex(sha256.digest(file.readBytes()))
         }
         val target = outputDir.get().file("content/bundled-current.json").asFile
         target.parentFile.mkdirs()
-        val body = buildString {
-            append("{\n")
-            val entries = hashes.entries.toList()
-            entries.forEachIndexed { index, (key, value) ->
-                val escapedKey = key.replace("\\", "\\\\").replace("\"", "\\\"")
-                append("  \"").append(escapedKey).append("\": \"").append(value).append("\"")
-                if (index + 1 < entries.size) append(",")
-                append("\n")
-            }
-            append("}\n")
-        }
-        target.writeText(body, Charsets.UTF_8)
+        target.writeText(JsonOutput.toJson(hashes) + "\n", Charsets.UTF_8)
     }
 }
 
 tasks.processResources {
-    dependsOn(generateBundledContentHashes)
     from(generateBundledContentHashes)
     filteringCharset = "UTF-8"
     val pluginVersion = project.version.toString()

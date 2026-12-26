@@ -16,9 +16,10 @@ The license texts are included under `META-INF/licenses/` in the plugin JAR. Spa
 embedded `sparrow-ui-proxy.jarinjar` is preserved; its runtime proxy installer uses the
 relocated package name. Neither library is included in the API-only JAR.
 
-SQLite JDBC is used only at compile/test time (`org.xerial:sqlite-jdbc:3.53.4.0`, Apache-2.0)
-and is not bundled into the plugin JAR; Paper and Folia supply `org.sqlite.JDBC` on the server
-runtime classpath. SQLite database work is performed by a dedicated worker.
+The build uses `org.xerial:sqlite-jdbc:3.53.4.0` (Apache-2.0) for compilation and tests.
+Neither JAR includes the driver or native libraries. The statistics worker uses the server's
+`org.sqlite.JDBC` at runtime. Its version depends on the Paper or Folia build. If the driver
+cannot be loaded, statistics stay disabled until restart.
 
 Dependencies are obtained from the upstream Maven releases and snapshots repositories,
 respectively. Consumers do not need to install either library as a separate server plugin.

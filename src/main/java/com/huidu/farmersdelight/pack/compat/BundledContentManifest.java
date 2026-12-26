@@ -15,7 +15,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.List;
-import java.util.zip.ZipFile;
+import java.util.LinkedHashSet;
 
 /** Ownership is verified by content, never by a directory name alone. */
 public final class BundledContentManifest {
@@ -42,7 +42,7 @@ public final class BundledContentManifest {
 
     /** Existing matching releases can be adopted; modified files retain operator ownership. */
     void adoptMatching(JavaPlugin plugin) throws Exception {
-        Path root = plugin.getDataFolder().toPath().getParent().resolve("CraftEngine/resources").toAbsolutePath().normalize();
+        Path root = plugin.getDataFolder().toPath().toAbsolutePath().getParent().resolve("CraftEngine/resources").toAbsolutePath().normalize();
         Map<String, List<String>> history;
         try (InputStream input = plugin.getResource("content/bundled-history.json")) {
             Map<String, List<String>> loaded = input == null ? null : JSON.fromJson(new String(input.readAllBytes(),
@@ -56,54 +56,41 @@ public final class BundledContentManifest {
                         java.nio.charset.StandardCharsets.UTF_8), new TypeToken<Map<String, String>>() { }.getType());
             }
         }
-        if (current != null) {
-            adoptFromManifest(root, current, history);
-            save();
-            return;
-        }
-        Path jar = Path.of(plugin.getClass().getProtectionDomain().getCodeSource().getLocation().toURI());
-        if (!Files.isRegularFile(jar)) return;
-        try (ZipFile zip = new ZipFile(jar.toFile())) {
-            var entries = zip.entries();
-            while (entries.hasMoreElements()) {
-                var entry = entries.nextElement();
-                if (entry.isDirectory() || !entry.getName().startsWith("craftengine/")) continue;
-                Path target = root.resolve(entry.getName().substring("craftengine/".length())).normalize();
-                if (!target.startsWith(root) || !Files.isRegularFile(target)) continue;
-                String packaged;
-                try (InputStream input = zip.getInputStream(entry)) { packaged = digest(input.readAllBytes()); }
-                adoptIfKnown(target, packaged, history.getOrDefault(entry.getName(), List.of()));
-            }
-        }
+        if (current == null) throw new IOException("Missing or empty content/bundled-current.json");
+        adoptFromManifest(root, current, history);
         save();
     }
 
     void adoptFromManifest(Path root, Map<String, String> current, Map<String, List<String>> history) throws IOException {
+        if (!Files.isDirectory(root)) return;
         Path normalizedRoot = root.toAbsolutePath().normalize();
-        Map<String, List<String>> safeHistory = history == null ? Map.of() : history;
-        for (var entry : current.entrySet()) {
-            String name = entry.getKey();
+        Path realRoot = normalizedRoot.toRealPath();
+        if (current == null) current = Map.of();
+        if (history == null) history = Map.of();
+        var names = new LinkedHashSet<>(current.keySet());
+        names.addAll(history.keySet());
+        for (String name : names) {
             if (name == null || !name.startsWith("craftengine/")) continue;
-            Path target = normalizedRoot.resolve(name.substring("craftengine/".length())).normalize();
-            if (!target.startsWith(normalizedRoot) || !Files.isRegularFile(target)) continue;
-            List<String> historical = safeHistory.get(name);
-            adoptIfKnown(target, entry.getValue(), historical == null ? List.of() : historical);
-        }
-        for (var entry : safeHistory.entrySet()) {
-            String name = entry.getKey();
-            if (name == null || !name.startsWith("craftengine/") || current.containsKey(name)) continue;
-            List<String> historical = entry.getValue();
-            if (historical == null || historical.isEmpty()) continue;
-            Path target = normalizedRoot.resolve(name.substring("craftengine/".length())).normalize();
-            if (!target.startsWith(normalizedRoot) || !Files.isRegularFile(target)) continue;
-            adoptIfKnown(target, null, historical);
+            String relative = name.substring("craftengine/".length());
+            if (relative.contains("\\") || relative.contains(":") || relative.startsWith("/")) continue;
+            Path target;
+            try {
+                target = normalizedRoot.resolve(relative);
+            } catch (java.nio.file.InvalidPathException invalid) {
+                continue;
+            }
+            if (!target.equals(target.normalize()) || !target.startsWith(normalizedRoot)
+                    || !Files.isRegularFile(target) || !target.toRealPath().startsWith(realRoot)) continue;
+            adoptIfKnown(target, current.get(name), history.get(name));
         }
     }
 
     synchronized void adoptIfKnown(Path target, String currentHash, List<String> historicalHashes) throws IOException {
         String actual;
         try (InputStream input = Files.newInputStream(target)) { actual = digest(input); }
-        if (actual.equals(currentHash) || historicalHashes.contains(actual)) hashes.put(key(target), actual);
+        if (actual.equals(currentHash) || (historicalHashes != null && historicalHashes.contains(actual))) {
+            hashes.put(key(target), actual);
+        }
     }
 
     public synchronized void record(Path path, byte[] content) throws IOException {
